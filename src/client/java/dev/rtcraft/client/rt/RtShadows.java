@@ -821,6 +821,8 @@ public final class RtShadows implements AutoCloseable {
 			float depthV = max(length(Pb) - dist, 0.0);
 			vec3 raw = texelFetch(colorTex, p, 0).rgb;
 			vec3 shadeMul = shadedBottom / max(raw, vec3(0.02)); // this pixel's shadow/AO shading
+			// a shadow seen through water is softer: light scattered in the water fills it, so undo half of it
+			shadeMul /= mix(vec3(1.0), RT_SHADOW_TINT, 0.5 * shadow * k);
 			vec2 centre = vec2(p) + N.xz * min(depthV, 3.0) * 55.0 / (1.0 + dist * 0.12);
 			float radius = clamp(40.0 / (1.0 + dist), 1.5, 4.0);
 			vec3 acc = vec3(0.0);
@@ -844,11 +846,14 @@ public final class RtShadows implements AutoCloseable {
 			const vec3 WATER_C = 0.85 * vec3(0.247, 0.463, 0.894);
 			seen = clamp((seen - WATER_A * WATER_C) / (1.0 - WATER_A), 0.0, 1.0);
 			vec3 bottom = seen * shadeMul * vec3(0.84, 0.95, 0.93); // a faint green-teal filter, even in shallow water
-			// caustics on the sunlit bottom, sharper in shallow water
-			if (pc.light.y > 0.05) {
-				vec2 cx = pc.world.xy + Pb.xz + pc.light.xz / pc.light.y * depthV * 0.7;
+			// caustics only on a shallow, sunlit bottom: gone by about 2.5 blocks of water, so deeper water does
+			// not show a bright line pattern that reads as painted on the surface
+			float colDepth = max(surf - (Pb.y + pc.cam.y), 0.0);
+			float shallow = 1.0 - smoothstep(0.4, 2.5, colDepth);
+			if (pc.light.y > 0.05 && shallow > 0.0) {
+				vec2 cx = pc.world.xy + Pb.xz + pc.light.xz / pc.light.y * colDepth;
 				float lit = (1.0 - shadow * k) * pc.params.x;
-				bottom *= 1.0 + caustic(cx, pc.sky.w) * 1.6 * lit * exp(-0.35 * depthV) * RT_CAUSTICS;
+				bottom *= 1.0 + caustic(cx, pc.sky.w) * 0.9 * lit * shallow * RT_CAUSTICS;
 			}
 			// absorption: clear near the shore, deep water fades to a dark green-teal (not a saturated blue)
 			float day = clamp(dot(pc.sky.rgb, vec3(0.3, 0.5, 0.2)) * 1.3, 0.06, 1.0);
@@ -884,7 +889,7 @@ public final class RtShadows implements AutoCloseable {
 			}
 			// water in a shadow (tree, cliff) is darker: less light scattered back out of it
 			// (the bottom colour is already shadowed, so only a little more here)
-			base *= mix(1.0, 0.85, shadow * k);
+			base *= mix(1.0, 0.92, shadow * k);
 			// at night the absorption model alone turns all water black; lean on the game's own moonlit water
 			// colour then, which also matches the water beyond the traced radius (no dark edge)
 			base = mix(base, shadedBottom, 0.65 * (1.0 - dayLevel()));
@@ -1190,20 +1195,13 @@ public final class RtShadows implements AutoCloseable {
 				if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) acc += exp(-t * 0.012);
 			}
 			acc *= maxT / float(steps);
-			// Henyey-Greenstein-like forward peak + a little isotropic scattering
-			float VdL = dot(V, pc.light.xyz);
-			float g = 0.7;
-			float hg = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * VdL, 1.5) / 12.566;
-			float phase = min(hg, 0.45) + 0.003; // capped: the sun disc itself is the sky's and bloom's job
 			// what fully open air would give: subtracting part of it leaves the rays and the dark gaps between them
-			// instead of a flat milky glow over everything
+			// instead of a flat milky glow over everything. The subtraction happens in the composite, after the blur:
+			// done here per pixel it turned the step jitter noise into bright dots
 			float open = (1.0 - exp(-maxT * 0.012)) / 0.012;
-			acc = max(acc - 0.55 * open * smoothstep(0.0, 1.0, maxT / 64.0), 0.0) + 0.12 * acc;
-			if (d <= 0.0) acc *= 0.3;
-			// low sun: longer, warmer rays; rain thickens the air
-			float density = 0.006 * mix(2.6, 1.0, smoothstep(0.04, 0.45, pc.light.y)) * (1.0 + 2.0 * pc.world.w);
-			vec3 s = sunColor() * acc * phase * density * pc.params.x * RT_SUN_SHAFTS;
-			imageStore(bloomB, q, vec4(s, 1.0));
+			float sub = 0.55 * open * smoothstep(0.0, 1.0, maxT / 64.0);
+			float k = d <= 0.0 ? 0.3 : 1.0;
+			imageStore(bloomB, q, vec4(acc * k, sub * k, 0.0, 1.0));
 		}
 		""";
 
@@ -1213,18 +1211,31 @@ public final class RtShadows implements AutoCloseable {
 			vec2 f = (vec2(p) + 0.5) / 4.0 - 0.5;
 			ivec2 i0 = ivec2(floor(f));
 			vec2 fr = fract(f);
-			// 4x4 quarter-res taps with bilinear weights over a 2x wider footprint: smooths the per-pixel step jitter
+			// 6x6 quarter-res taps with tent weights over a 3x wider footprint: smooths the per-pixel step jitter
 			vec3 s = vec3(0.0);
 			float ws = 0.0;
-			for (int y = -1; y <= 2; y++) {
-				for (int x = -1; x <= 2; x++) {
+			for (int y = -2; y <= 3; y++) {
+				for (int x = -2; x <= 3; x++) {
 					vec2 dd = vec2(float(x), float(y)) - fr;
-					float w = max(0.0, 1.0 - abs(dd.x) * 0.5) * max(0.0, 1.0 - abs(dd.y) * 0.5);
+					float w = max(0.0, 1.0 - abs(dd.x) / 3.0) * max(0.0, 1.0 - abs(dd.y) / 3.0);
 					s += imageLoad(bloomB, clamp(i0 + ivec2(x, y), ivec2(0), bs - 1)).rgb * w;
 					ws += w;
 				}
 			}
-			return s / max(ws, 1e-4);
+			s /= max(ws, 1e-4);
+			if (pc.quality.y <= 0.0 || pc.extra2.x < 0.5 || pc.light.y < 0.0 || pc.params.x < 0.01 || pc.uw.x > 0.5 || pc.params.z != 0.0) return vec3(0.0);
+			float acc = max(s.x - s.y, 0.0) + 0.12 * s.x;
+			vec2 ndc = (vec2(p) + 0.5) / vec2(pc.info.xy) * 2.0 - 1.0;
+			vec4 w4 = pc.invViewProj * vec4(ndc, 0.5, 1.0);
+			vec3 V = normalize(w4.xyz / w4.w);
+			// Henyey-Greenstein-like forward peak + a little isotropic scattering
+			float VdL = dot(V, pc.light.xyz);
+			float g = 0.7;
+			float hg = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * VdL, 1.5) / 12.566;
+			float phase = min(hg, 0.45) + 0.003; // capped: the sun disc itself is the sky's and bloom's job
+			// low sun: longer, warmer rays; rain thickens the air
+			float density = 0.006 * mix(2.6, 1.0, smoothstep(0.04, 0.45, pc.light.y)) * (1.0 + 2.0 * pc.world.w);
+			return sunColor() * acc * phase * density * pc.params.x * RT_SUN_SHAFTS;
 		}
 
 		vec3 bloomAt(ivec2 p) {
