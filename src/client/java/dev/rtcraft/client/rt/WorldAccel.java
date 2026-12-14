@@ -498,7 +498,8 @@ public final class WorldAccel implements AutoCloseable {
 
 	/**
 	 * Per chunk column, 512 entries (z*16+x): [0, 256) world Y of the first air block above the highest roof block,
-	 * [256, 512) world Y of the top water block when the column ends in water, else NO_WATER.
+	 * [256, 512) world Y of the top water block when the column ends in water, or of the first water below a block
+	 * over it (pier, overhang, leaves; up to 24 blocks down), else NO_WATER.
 	 */
 	private static final int NO_WATER = Integer.MIN_VALUE / 2;
 	private final Long2ObjectOpenHashMap<int[]> columnTops = new Long2ObjectOpenHashMap<>();
@@ -522,6 +523,16 @@ public final class WorldAccel implements AutoCloseable {
 				int surface = NO_WATER;
 				if (chunk.getBlockState(pos.set(x, y, z)).getFluidState().is(FluidTags.WATER)) surface = y;
 				else if (chunk.getBlockState(pos.set(x, y - 1, z)).getFluidState().is(FluidTags.WATER)) surface = y - 1;
+				else {
+					// water under a pier, an overhang or tree leaves: the column does not end in water, but the water
+					// surface below still needs its waves and reflections
+					for (int yy = y - 2; yy >= Math.max(minY, y - 24); yy--) {
+						if (chunk.getBlockState(pos.set(x, yy, z)).getFluidState().is(FluidTags.WATER)) {
+							surface = yy;
+							break;
+						}
+					}
+				}
 				tops[256 + z * 16 + x] = surface;
 				while (y >= minY && !roof(chunk.getBlockState(pos.set(x, y, z)))) y--;
 				tops[z * 16 + x] = y + 1;
