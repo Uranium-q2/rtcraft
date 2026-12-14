@@ -7,7 +7,7 @@
 		{
 			"type": "ttf",
 			"file": "rtcraft:fira_sans_medium.ttf",
-			"size": 10.0,
+			"size": 8.5,
 			"oversample": 6.0,
 			"shift": [
 				0.0,

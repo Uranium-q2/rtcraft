@@ -474,13 +474,19 @@ public final class WorldAccel implements AutoCloseable {
 
 	private final java.util.IdentityHashMap<net.minecraft.world.level.block.Block, Integer> glassCache = new java.util.IdentityHashMap<>();
 
-	/** Light-filtering colour of stained / tinted glass blocks as 0xRRGGBB | 1 << 24, or 0 for everything else. */
+	/** Light-filtering colour of stained / tinted glass blocks and stained panes as 0xRRGGBB | 1 << 24, or 0 for everything else. */
 	private int glassColour(BlockState bs) {
 		return this.glassCache.computeIfAbsent(bs.getBlock(), b -> {
 			String id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(b).getPath();
 			if (id.equals("tinted_glass")) return 0x1000000 | 0x2A2630;
-			if (!id.endsWith("stained_glass")) return 0;
-			return 0x1000000 | (b.defaultMapColor().col & 0xFFFFFF);
+			// panes filter the light like the block they sit in (the window is thin, the colour is the same)
+			if (!id.endsWith("stained_glass") && !id.endsWith("stained_glass_pane")) return 0;
+			// panes have no map colour of their own: take the one of the matching glass block
+			net.minecraft.world.level.block.Block src = id.endsWith("_pane")
+				? net.minecraft.core.registries.BuiltInRegistries.BLOCK.getValue(net.minecraft.resources.Identifier
+					.fromNamespaceAndPath(net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(b).getNamespace(), id.substring(0, id.length() - 5)))
+				: b;
+			return 0x1000000 | (src.defaultMapColor().col & 0xFFFFFF);
 		});
 	}
 

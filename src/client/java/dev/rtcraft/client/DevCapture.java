@@ -98,8 +98,12 @@ final class DevCapture {
 		SHOTS.add(new Shot("rtcraft-k-dlss-ultra", "#dlss:ultraPerformance", true, 0));
 		// stained glass: morning sun through red, yellow and blue windows into a roofed stone room
 		String[] glass = {"time set 2500", "fill 100 120 -62 112 127 -48 stone hollow",
-			"fill 112 122 -60 112 125 -58 red_stained_glass", "fill 112 122 -56 112 125 -54 yellow_stained_glass",
-			"fill 112 122 -52 112 125 -50 blue_stained_glass", "tp @p 102.5 122 -55.5 -90 28"};
+			// left: stained glass blocks, middle: panes of the same colour, right: a plain glass pane
+			"fill 112 122 -60 112 125 -58 red_stained_glass", "fill 112 122 -56 112 125 -54 red_stained_glass_pane",
+			"fill 112 122 -52 112 125 -50 glass_pane",
+			// a skylight of coloured glass blocks in the ceiling, 7 blocks above the floor
+			"fill 104 127 -57 105 127 -54 lime_stained_glass", "fill 106 127 -57 107 127 -54 magenta_stained_glass",
+			"tp @p 102.5 122 -55.5 -90 28"};
 		for (String c : glass) SHOTS.add(new Shot("rtcraft-t-glass", c, true, 0));
 		SHOTS.add(new Shot("rtcraft-t-glass-vanilla", null, false, 0));
 		// LabPBR resource pack (run/resourcepacks/PrettyRealisticPBR.zip, if present)

@@ -398,7 +398,16 @@ public final class RtShadows implements AutoCloseable {
 				inSun = lit * (1.0 - sky) * kOpen;
 			}
 			vec3 gt = vec3(1.0);
-			if ((k > 0.001 && shadow < 0.999) || inSun > 0.0) gt = glassTint(so, pc.light.xyz, 320.0);
+			if ((k > 0.001 && shadow < 0.999) || inSun > 0.0) {
+				// a jittered direction within a wide cone: light scattered by the glass blurs the coloured patch,
+				// more the further it falls from the window (the resolve pass averages the jitter)
+				vec3 L = pc.light.xyz;
+				vec3 t = normalize(abs(L.y) < 0.99 ? cross(L, vec3(0, 1, 0)) : cross(L, vec3(1, 0, 0)));
+				vec3 b = cross(L, t);
+				float a = ign(vec2(p) + vec2(13.0, 29.0)) * 6.2831853;
+				float rr = sqrt(ign(vec2(p.yx) + vec2(71.0, 3.0))) * 0.12;
+				gt = glassTint(so, normalize(L + (t * cos(a) + b * sin(a)) * rr), 320.0);
+			}
 			imageStore(glassImg, p, vec4(gt, inSun));
 			imageStore(aoImg, p, vec4(ao, clamp(gi, 0.0, 1.0)));
 		}
@@ -1032,21 +1041,33 @@ public final class RtShadows implements AutoCloseable {
 			vec4 gs = imageLoad(glassImg, p);
 			{
 				float aSum = gs.a, wS = 1.0;
-				for (int j = 0; j < 8; j++) {
-					ivec2 q = p + ivec2(j < 3 ? j - 1 : j < 5 ? (j == 3 ? -1 : 1) : j - 6, j < 3 ? -1 : j < 5 ? 0 : 1) * 2;
-					if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
-					float dq = texelFetch(depthTex, q, 0).r;
-					if (abs(dq - d0) > d0 * 0.02) continue;
-					aSum += imageLoad(glassImg, q).a;
-					wS += 1.0;
+				vec3 cSum = gs.rgb;
+				// 7x7 taps, 2 pixels apart, on the same surface (depth and normal): the 2-ray sun noise and the
+				// jittered glass colour average into a smooth patch instead of speckles
+				for (int y = -3; y <= 3; y++) {
+					for (int x = -3; x <= 3; x++) {
+						if (x == 0 && y == 0) continue;
+						ivec2 q = p + ivec2(x, y) * 2;
+						if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) continue;
+						float dq = texelFetch(depthTex, q, 0).r;
+						if (abs(dq - d0) > d0 * 0.02) continue;
+						if (dot(octDecode(imageLoad(maskImg, q).ba), n0) < 0.9) continue;
+						float w = exp(-float(x * x + y * y) * 0.12);
+						vec4 gq = imageLoad(glassImg, q);
+						aSum += gq.a * w;
+						cSum += gq.rgb * w;
+						wS += w;
+					}
 				}
 				gs.a = aSum / wS;
+				gs.rgb = cSum / wS;
 			}
 			float sunDirectAll = k * (1.0 - shadow) * clamp(ndl * 1.5, 0.0, 1.0);
 			result *= mix(vec3(1.0), gs.rgb, sunDirectAll);
-			// only where the game's light left the surface dark (a lit overhang or shore is bright already),
+			// only where the game's light left the surface dark (a lit overhang or shore is bright already; a soft
+			// threshold, so the light and dark grains of one texture do not turn into speckles),
 			// and never under water (the water pass shades the bottom itself)
-			float inSun = water ? 0.0 : gs.a * clamp(ndl * 1.5, 0.0, 1.0) * clamp(1.0 - dot(col.rgb, LUMA) * 2.2, 0.0, 1.0);
+			float inSun = water ? 0.0 : gs.a * clamp(ndl * 1.5, 0.0, 1.0) * (1.0 - smoothstep(0.3, 0.6, dot(col.rgb, LUMA)));
 			if (debug == 0 && inSun > 0.0) result += col.rgb * sunColor() * gs.rgb * inSun * RT_INDOOR_SUN;
 			// bounced sunlight: strongest where direct sun is missing, tinted by what it bounced off
 			float direct = k * (1.0 - shadow) * clamp(ndl * 1.5, 0.0, 1.0); // how much sun this pixel gets itself
