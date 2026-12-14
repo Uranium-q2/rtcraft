@@ -63,6 +63,7 @@ public final class RtShadows implements AutoCloseable {
 		layout(set = 0, binding = 6, rgba8) uniform image2D aoImg;   // r: ambient occlusion (1 = open)
 		layout(set = 0, binding = 7, rgba16f) uniform image2D bloomA; // quarter resolution
 		layout(set = 0, binding = 8, rgba16f) uniform image2D bloomB;
+		layout(set = 0, binding = 9, std430) readonly buffer Lights { int d[]; } lt; // light grid + light list (WorldAccel)
 
 		layout(push_constant) uniform Push {
 			mat4 invViewProj; // clip -> camera-relative world
@@ -72,7 +73,7 @@ public final class RtShadows implements AutoCloseable {
 			ivec4 info;       // x, y: size, z: rays per pixel, w: heightmap valid
 			vec4 sky;         // rgb: sky colour, w: time in seconds
 			vec4 extra;       // x: AO strength, y: bloom strength, z: AO rays, w: colour grading on
-			vec4 extra2;      // x: 1 when the light is the sun (0 for the moon), y: custom sky on
+			vec4 extra2;      // x: 1 when the light is the sun (0 for the moon), y: custom sky on, z: light grid valid, w: block light shadow strength
 			vec4 sunDir;      // xyz: direction towards the sun (also below the horizon), w: camera world Y
 			vec4 world;       // x, y: camera world X/Z (wrapped), z: render distance in blocks, w: rain brightness
 		} pc;
@@ -210,6 +211,48 @@ public final class RtShadows implements AutoCloseable {
 		""";
 
 	private static final String RESOLVE = COMMON + """
+		// ---------------------------------------------------------------- block lights (torches, lanterns...)
+		// shade: how much of the reaching light is blocked, tint: colour of the visible light, wsum: total reach
+		void blockLights(vec3 S, vec3 n, out float shade, out vec3 tint, out float wsum) {
+			shade = 0.0; tint = vec3(1.0); wsum = 0.0;
+			if (pc.extra2.z < 0.5) return;
+			int R = int(pc.params.y);
+			int cxz = (R * 2 + 16) / 8;
+			ivec3 g = ivec3(floor((S.x + float(R)) / 8.0), floor((S.y + 64.0) / 8.0), floor((S.z + float(R)) / 8.0));
+			if (any(lessThan(g, ivec3(0))) || g.x >= cxz || g.z >= cxz || g.y >= 16) return;
+			int base = ((g.y * cxz + g.z) * cxz + g.x) * 9;
+			int lightsAt = cxz * cxz * 16 * 9;
+			int cnt = lt.d[base];
+			float lit = 0.0;
+			vec3 col = vec3(0.0);
+			int traced = 0;
+			for (int i = 0; i < cnt; i++) {
+				int o = lightsAt + lt.d[base + 1 + i] * 8;
+				vec3 L = vec3(intBitsToFloat(lt.d[o]), intBitsToFloat(lt.d[o + 1]), intBitsToFloat(lt.d[o + 2]));
+				float e = intBitsToFloat(lt.d[o + 3]);
+				vec3 dv = L - S;
+				float dist = length(dv);
+				if (dist >= e) continue;
+				vec3 ld = dv / max(dist, 1e-3);
+				float w = (e - dist) / 15.0 * (0.35 + 0.65 * max(dot(n, ld), 0.0));
+				if (w <= 0.01) continue;
+				float v = 1.0;
+				if (traced < 4 && dist > 0.9) {
+					traced++;
+					rayQueryEXT q;
+					rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, S + n * 0.03, 0.0, ld, dist - 0.75);
+					while (rayQueryProceedEXT(q)) {}
+					if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) v = 0.0;
+				}
+				vec3 lc = vec3(intBitsToFloat(lt.d[o + 4]), intBitsToFloat(lt.d[o + 5]), intBitsToFloat(lt.d[o + 6]));
+				lit += w * v;
+				wsum += w;
+				col += lc * (w * v);
+			}
+			shade = wsum > 0.0 ? 1.0 - lit / wsum : 0.0;
+			tint = lit > 0.0 ? col / lit : vec3(1.0);
+		}
+
 		// ---------------------------------------------------------------- custom sky
 		// integer hashes (sin-based ones lose precision far from the origin and show straight seams)
 		float hash2(vec2 p) {
@@ -524,6 +567,18 @@ public final class RtShadows implements AutoCloseable {
 			// AO darkens a bit less in direct sunlight
 			mul *= mix(1.0, ao, pc.extra.x * (1.0 - 0.4 * warm));
 			vec3 result = col.rgb * mul;
+
+			// torches & co: ray traced shadows and coloured light where the sun does not reach (indoors, caves, night)
+			{
+				float tShade, tW;
+				vec3 tTint;
+				blockLights(rel + n0 * 0.02, n0, tShade, tTint, tW);
+				float bw = clamp(tW * 1.5, 0.0, 1.0) * (1.0 - k);
+				if (debug == 0 && bw > 0.0) {
+					result *= mix(vec3(1.0), tTint * 1.18, 0.55 * bw * (1.0 - tShade));
+					result *= mix(1.0, 0.38, tShade * bw * pc.extra2.w);
+				}
+			}
 			if (water) result = waterShade(p, result, Pw, Pw + pc.cam.xyz, P, shadow, k);
 
 			// light scattered towards the camera around the sun: distant terrain glows warm at sunrise and sunset
@@ -612,6 +667,7 @@ public final class RtShadows implements AutoCloseable {
 
 	private static final float AO_STRENGTH = Float.parseFloat(System.getProperty("rtcraft.aoStrength", "0.7"));
 	private static final int AO_RAYS = Math.max(0, Integer.getInteger("rtcraft.aoRays", 3));
+	private static final float TORCH_SHADOWS = Float.parseFloat(System.getProperty("rtcraft.lightShadows", "1.0"));
 	private static final float BLOOM = Float.parseFloat(System.getProperty("rtcraft.bloom", "0.45"));
 
 	private final VulkanDevice vd;
@@ -640,12 +696,13 @@ public final class RtShadows implements AutoCloseable {
 				throw new IllegalStateException("GPU allows only " + props.limits().maxPushConstantsSize() + " bytes of push constants");
 			}
 
-			VkDescriptorSetLayoutBinding.Buffer b = VkDescriptorSetLayoutBinding.calloc(9, stack);
+			VkDescriptorSetLayoutBinding.Buffer b = VkDescriptorSetLayoutBinding.calloc(10, stack);
 			int[] types = {
 				VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
 				VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
 				VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-				VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+				VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+				VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
 			for (int i = 0; i < types.length; i++) {
 				b.get(i).binding(i).descriptorType(types[i]).descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT);
 			}
@@ -657,7 +714,7 @@ public final class RtShadows implements AutoCloseable {
 			ps.get(0).type(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(sets);
 			ps.get(1).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(sets * 2);
 			ps.get(2).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(sets * 5);
-			ps.get(3).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(sets);
+			ps.get(3).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(sets * 2);
 			check(vkCreateDescriptorPool(this.dev, VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
 				.flags(VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT).maxSets(sets).pPoolSizes(ps), null, lb), "dsPool");
 			this.dsPool = lb.get(0);
@@ -766,7 +823,7 @@ public final class RtShadows implements AutoCloseable {
 
 			VkWriteDescriptorSetAccelerationStructureKHR asWrite = VkWriteDescriptorSetAccelerationStructureKHR.calloc(stack)
 				.sType$Default().pAccelerationStructures(stack.longs(world.tlas()));
-			VkWriteDescriptorSet.Buffer wr = VkWriteDescriptorSet.calloc(9, stack);
+			VkWriteDescriptorSet.Buffer wr = VkWriteDescriptorSet.calloc(10, stack);
 			wr.get(0).sType$Default().pNext(asWrite.address()).dstSet(set).dstBinding(0)
 				.descriptorType(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(1);
 			wr.get(1).sType$Default().dstSet(set).dstBinding(1).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(1)
@@ -785,6 +842,9 @@ public final class RtShadows implements AutoCloseable {
 				wr.get(6 + i).sType$Default().dstSet(set).dstBinding(6 + i).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1)
 					.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).imageView(extraImgs[i].view).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
 			}
+			GpuAlloc.Buf lightBuf = world.lights();
+			wr.get(9).sType$Default().dstSet(set).dstBinding(9).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1)
+				.pBufferInfo(VkDescriptorBufferInfo.calloc(1, stack).buffer((lightBuf != null ? lightBuf : this.dummyHeights).buffer).offset(0).range(VK_WHOLE_SIZE));
 			vkUpdateDescriptorSets(this.dev, wr, null);
 
 			VkCommandBuffer cb = enc.allocateAndBeginTransientCommandBuffer();
@@ -819,7 +879,8 @@ public final class RtShadows implements AutoCloseable {
 			push.putFloat(140, (float) ((System.nanoTime() - START) / 1e9 % 3600.0));
 			boolean grade = RtConfig.cinematic();
 			push.putFloat(144, AO_STRENGTH).putFloat(148, grade ? BLOOM : 0f).putFloat(152, AO_RAYS).putFloat(156, grade ? 1f : 0f);
-			push.putFloat(160, sunIsLight ? 1f : 0f).putFloat(164, RtConfig.customSky() ? 1f : 0f).putFloat(168, 0f).putFloat(172, 0f);
+			push.putFloat(160, sunIsLight ? 1f : 0f).putFloat(164, RtConfig.customSky() ? 1f : 0f)
+				.putFloat(168, lightBuf != null ? 1f : 0f).putFloat(172, TORCH_SHADOWS);
 			push.putFloat(176, (float) -Math.sin(sky.sunAngle)).putFloat(180, (float) Math.cos(sky.sunAngle)).putFloat(184, 0f)
 				.putFloat(188, (float) cam.pos.y);
 			push.putFloat(192, (float) (cam.pos.x % 100000.0)).putFloat(196, (float) (cam.pos.z % 100000.0))

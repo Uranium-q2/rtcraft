@@ -124,6 +124,10 @@ in shadow. The effect fades out at the edge of the traced area.
 - **Custom sky:** sky pixels are replaced by a procedural sky (gradient with sunrise/sunset colours, round sun
   and moon, twinkling stars, fbm clouds on a plane at Y 270). Vanilla clouds are switched off through
   `LevelRenderer.shouldRenderClouds`, and far terrain is blended into the new horizon.
+- **Block lights:** emissive blocks (torches, lanterns, glowstone, lava...) are collected while sections are
+  meshed. `WorldAccel` keeps a grid of 8x8x8-block cells around the origin, each listing up to 8 lights that
+  reach it. Where sunlight does not reach, the resolve pass traces shadow rays to up to 4 of those lights and
+  darkens occluded light and tints visible light by the source colour (soul fire blue, redstone red...).
 - **Cinematic look:** quarter-resolution bloom (bright pass, separable Gaussian), a warm glow around the sun on
   distant terrain, and a final grade (saturation, gentle S-curve).
 

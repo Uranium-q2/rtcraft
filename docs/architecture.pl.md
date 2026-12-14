@@ -126,6 +126,10 @@ dochodzi odblask słońca. Efekt wygasa przy granicy obszaru RT.
 - **Własne niebo:** piksele nieba są zastępowane niebem proceduralnym (gradient z kolorami wschodu i zachodu,
   okrągłe słońce i księżyc, migające gwiazdy, chmury z szumu fbm na wysokości Y 270). Chmury vanilli są
   wyłączane przez `LevelRenderer.shouldRenderClouds`, a daleki teren przechodzi w nowy horyzont.
+- **Światła z bloków:** świecące bloki (pochodnie, latarnie, jasnogłaz, lawa...) są zbierane przy budowaniu
+  sekcji. `WorldAccel` trzyma siatkę komórek 8x8x8 bloków wokół gracza; każda zna do 8 świateł, które do niej
+  sięgają. Tam, gdzie nie dochodzi słońce, przebieg resolve wysyła promienie cienia do maks. 4 z nich,
+  przyciemnia zasłonięte światło i barwi widoczne kolorem źródła (ogień dusz na niebiesko, redstone na czerwono...).
 - **Filmowy wygląd:** bloom w ćwiartce rozdzielczości (jasne miejsca + rozmycie Gaussa), ciepła łuna wokół
   słońca na dalekim terenie i końcowa korekta kolorów (nasycenie, łagodna krzywa S).
 

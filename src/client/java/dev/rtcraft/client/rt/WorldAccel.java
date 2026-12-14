@@ -142,6 +142,7 @@ public final class WorldAccel implements AutoCloseable {
 			long key = SectionPos.asLong(cx, minSy + i, cz);
 			this.dirty.remove(key);
 			if (this.sections.containsKey(key)) this.pendingRemove.add(key);
+			removeLights(key);
 		}
 	}
 
@@ -202,6 +203,7 @@ public final class WorldAccel implements AutoCloseable {
 			boolean built = buildDirtySections(stack, psx, psy, psz);
 			boolean tlasBuilt = buildTlas(stack, psx, psy, psz, built);
 			if (tlasBuilt) updateHeights();
+			if (tlasBuilt || this.lightsDirty) updateLights();
 
 			if (tlasBuilt && this.ticks % PROBE_EVERY_TICKS == 0) {
 				this.probeExpected = cpuDistanceDown(eye);
@@ -228,8 +230,8 @@ public final class WorldAccel implements AutoCloseable {
 			this.probeInFlight = false;
 			float gpu = this.probe.resultT();
 			RTCraftClient.LOG.info(
-				"RT world: {} sections, {} triangles, {} MB GPU, {} dirty, {} water columns | probe down: GPU t={} CPU t={} -> {}",
-				this.sections.size(), this.totalTriangles, this.alloc.liveBytes() / (1024 * 1024), this.dirty.size(), this.waterColumns,
+				"RT world: {} sections, {} triangles, {} MB GPU, {} dirty, {} water columns, {} lights | probe down: GPU t={} CPU t={} -> {}",
+				this.sections.size(), this.totalTriangles, this.alloc.liveBytes() / (1024 * 1024), this.dirty.size(), this.waterColumns, this.lightTotal,
 				String.format("%.3f", gpu), String.format("%.3f", this.probeExpected),
 				(this.probeExpected < 0 && gpu < 0) || Math.abs(gpu - this.probeExpected) < 0.01 ? "MATCH" : "MISMATCH");
 		}
@@ -257,6 +259,7 @@ public final class WorldAccel implements AutoCloseable {
 			this.dirty.remove(key);
 			invalidateColumn(key);
 			boolean[] occ = snapshot(key);
+			if (occ == null) removeLights(key);
 			SectionMesher.Mesh mesh = occ == null ? null : SectionMesher.mesh(occ);
 			if (mesh == null || mesh.triangleCount() == 0) {
 				destroySection(this.sections.remove(key));
@@ -508,6 +511,135 @@ public final class WorldAccel implements AutoCloseable {
 		this.columnTops.remove(colKey(SectionPos.x(sectionKey), SectionPos.z(sectionKey)));
 	}
 
+	// ------------------------------------------------------------------ light sources
+
+	/*
+	 * Emissive blocks (torches, lanterns, glowstone, lava...) are collected while sections are meshed. Every time the
+	 * TLAS origin moves or lights change, a grid of 8^3-block cells around the origin is rebuilt; each cell lists up
+	 * to LIGHTS_PER_CELL lights that can reach it. GPU layout (ints): [cells * (1 + LIGHTS_PER_CELL)] grid
+	 * (count, indices...), then per light 8 ints: x, y, z (floats, block centre relative to the origin), emission,
+	 * r, g, b (floats), unused.
+	 */
+	public static final int LIGHT_CELL = 8;
+	public static final int LIGHTS_PER_CELL = 8;
+	public static final int LIGHT_GRID_Y = 16; // cells vertically, centred on the origin
+	private static final int MAX_LIGHTS_PER_SECTION = 48;
+	private static final int MAX_LIGHTS = 8192;
+	private static final float[][] LIGHT_COLOURS = {
+		{1.00f, 0.64f, 0.34f}, // torch, fire, campfire, lantern
+		{0.38f, 0.78f, 1.00f}, // soul fire
+		{1.00f, 0.25f, 0.18f}, // redstone
+		{0.80f, 0.90f, 1.00f}, // sea lantern, end rod, beacon
+		{1.00f, 0.46f, 0.16f}, // lava, magma
+		{1.00f, 0.85f, 0.55f}, // glowstone, shroomlight, froglight
+	};
+	private final Long2ObjectOpenHashMap<int[]> sectionLights = new Long2ObjectOpenHashMap<>();
+	private final java.util.IdentityHashMap<net.minecraft.world.level.block.Block, Integer> colourCache = new java.util.IdentityHashMap<>();
+	private boolean lightsDirty = true;
+	private GpuAlloc.Buf lightsBuf;
+	private int lightsOriginY = Integer.MIN_VALUE;
+	private int lightTotal;
+
+	private int lightColour(BlockState bs) {
+		return this.colourCache.computeIfAbsent(bs.getBlock(), b -> {
+			String id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(b).getPath();
+			if (id.contains("soul")) return 1;
+			if (id.contains("redstone")) return 2;
+			if (id.contains("sea_lantern") || id.contains("end_rod") || id.contains("beacon") || id.contains("conduit")) return 3;
+			if (id.contains("lava") || id.contains("magma")) return 4;
+			if (id.contains("glowstone") || id.contains("shroomlight") || id.contains("froglight") || id.contains("lamp")) return 5;
+			return 0;
+		});
+	}
+
+	private void setLights(long key, int[] lights) {
+		int[] old = lights == null ? this.sectionLights.remove(key) : this.sectionLights.put(key, lights);
+		if (old != null || lights != null) this.lightsDirty = true;
+	}
+
+	private void removeLights(long key) {
+		if (this.sectionLights.remove(key) != null) this.lightsDirty = true;
+	}
+
+	private void updateLights() {
+		this.lightsDirty = false;
+		int n = (2 * RADIUS_CHUNKS + 1) * 16;
+		int cellsXZ = n / LIGHT_CELL;
+		int cells = cellsXZ * cellsXZ * LIGHT_GRID_Y;
+		int stride = 1 + LIGHTS_PER_CELL;
+		int[] grid = new int[cells * stride];
+		float[] lightData = new float[MAX_LIGHTS * 8];
+		int count = 0;
+		int r = RADIUS_CHUNKS * 16;
+		int yBase = -LIGHT_GRID_Y * LIGHT_CELL / 2;
+		var it = this.sectionLights.long2ObjectEntrySet().fastIterator();
+		while (it.hasNext() && count < MAX_LIGHTS) {
+			var e = it.next();
+			long key = e.getLongKey();
+			int bx = (SectionPos.x(key) << 4) - this.originX, by = (SectionPos.y(key) << 4) - this.originY, bz = (SectionPos.z(key) << 4) - this.originZ;
+			for (int packed : e.getValue()) {
+				if (count >= MAX_LIGHTS) break;
+				int lx = bx + (packed & 15), ly = by + (packed >> 4 & 15), lz = bz + (packed >> 8 & 15);
+				int emission = packed >> 12 & 15;
+				float[] c = LIGHT_COLOURS[packed >> 16 & 15];
+				float cx = lx + 0.5f, cy = ly + 0.5f, cz = lz + 0.5f;
+				int gx0 = Math.floorDiv((int) Math.floor(cx - emission) + r, LIGHT_CELL), gx1 = Math.floorDiv((int) Math.floor(cx + emission) + r, LIGHT_CELL);
+				int gz0 = Math.floorDiv((int) Math.floor(cz - emission) + r, LIGHT_CELL), gz1 = Math.floorDiv((int) Math.floor(cz + emission) + r, LIGHT_CELL);
+				int gy0 = Math.floorDiv((int) Math.floor(cy - emission) - yBase, LIGHT_CELL), gy1 = Math.floorDiv((int) Math.floor(cy + emission) - yBase, LIGHT_CELL);
+				if (gx1 < 0 || gz1 < 0 || gy1 < 0 || gx0 >= cellsXZ || gz0 >= cellsXZ || gy0 >= LIGHT_GRID_Y) continue;
+				int index = count++;
+				int o = index * 8;
+				lightData[o] = cx; lightData[o + 1] = cy; lightData[o + 2] = cz; lightData[o + 3] = emission;
+				lightData[o + 4] = c[0]; lightData[o + 5] = c[1]; lightData[o + 6] = c[2];
+				for (int gy = Math.max(gy0, 0); gy <= Math.min(gy1, LIGHT_GRID_Y - 1); gy++) {
+					for (int gz = Math.max(gz0, 0); gz <= Math.min(gz1, cellsXZ - 1); gz++) {
+						for (int gx = Math.max(gx0, 0); gx <= Math.min(gx1, cellsXZ - 1); gx++) {
+							int cell = ((gy * cellsXZ) + gz) * cellsXZ + gx;
+							int base = cell * stride;
+							int k = grid[base];
+							if (k < LIGHTS_PER_CELL) {
+								grid[base + 1 + k] = index;
+								grid[base] = k + 1;
+							} else {
+								// full: replace the weakest light at the cell centre if this one is stronger there
+								float ccx = gx * LIGHT_CELL - r + LIGHT_CELL / 2f, ccy = gy * LIGHT_CELL + yBase + LIGHT_CELL / 2f, ccz = gz * LIGHT_CELL - r + LIGHT_CELL / 2f;
+								float mine = emission - dist(lightData, o, ccx, ccy, ccz);
+								int worst = -1;
+								float worstV = mine;
+								for (int s = 0; s < LIGHTS_PER_CELL; s++) {
+									int oo = grid[base + 1 + s] * 8;
+									float v = lightData[oo + 3] - dist(lightData, oo, ccx, ccy, ccz);
+									if (v < worstV) { worstV = v; worst = s; }
+								}
+								if (worst >= 0) grid[base + 1 + worst] = index;
+							}
+						}
+					}
+				}
+			}
+		}
+		long bytes = (long) grid.length * 4 + (long) Math.max(count, 1) * 32;
+		GpuAlloc.Buf buf = this.alloc.create(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuAlloc.Kind.UPLOAD, 16);
+		MemoryUtil.memIntBuffer(buf.mapped, grid.length).put(grid);
+		MemoryUtil.memFloatBuffer(buf.mapped + (long) grid.length * 4, count * 8).put(lightData, 0, count * 8);
+		buf.flush();
+		GpuAlloc.Buf old = this.lightsBuf;
+		if (old != null) RtContext.defer(old::free);
+		this.lightsBuf = buf;
+		this.lightsOriginY = this.originY;
+		this.lightTotal = count;
+	}
+
+	private static float dist(float[] d, int o, float x, float y, float z) {
+		float dx = d[o] - x, dy = d[o + 1] - y, dz = d[o + 2] - z;
+		return (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+	}
+
+	/** Light grid + light list for the current origin, or null. */
+	public GpuAlloc.Buf lights() {
+		return this.lightsOriginY == this.originY && this.lightTotal > 0 ? this.lightsBuf : null;
+	}
+
 	// ------------------------------------------------------------------ frame access (client thread)
 
 	/** Current TLAS handle, or 0 before the first build. */
@@ -551,11 +683,20 @@ public final class WorldAccel implements AutoCloseable {
 		LevelChunkSection[] tmp = new LevelChunkSection[1];
 		if (sectionAt(sx, sy, sz, tmp) != 2) return null;
 		LevelChunkSection self = tmp[0];
+		int[] lights = new int[MAX_LIGHTS_PER_SECTION];
+		int lightCount = 0;
 		boolean[] occ = new boolean[SectionMesher.P * SectionMesher.P * SectionMesher.P];
 		for (int y = 0; y < 16; y++)
 			for (int z = 0; z < 16; z++)
-				for (int x = 0; x < 16; x++)
-					occ[SectionMesher.idx(x + 1, y + 1, z + 1)] = occludes(self.getBlockState(x, y, z));
+				for (int x = 0; x < 16; x++) {
+					BlockState bs = self.getBlockState(x, y, z);
+					occ[SectionMesher.idx(x + 1, y + 1, z + 1)] = occludes(bs);
+					int e = bs.getLightEmission();
+					if (e >= 7 && lightCount < MAX_LIGHTS_PER_SECTION) {
+						lights[lightCount++] = x | y << 4 | z << 8 | e << 12 | lightColour(bs) << 16;
+					}
+				}
+		setLights(key, lightCount == 0 ? null : java.util.Arrays.copyOf(lights, lightCount));
 
 		// one-voxel border from the 6 face neighbours
 		int[][] dirs = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
@@ -604,6 +745,7 @@ public final class WorldAccel implements AutoCloseable {
 		}
 		for (long key : far) {
 			destroySection(this.sections.remove(key));
+			removeLights(key);
 			this.dirty.add(key); // rebuild if the player comes back
 		}
 	}
@@ -632,6 +774,8 @@ public final class WorldAccel implements AutoCloseable {
 		this.dirty.clear();
 		this.pendingRemove.clear();
 		this.columnTops.clear();
+		this.sectionLights.clear();
+		this.lightsDirty = true;
 		this.instanceCount = 0;
 		this.totalTriangles = 0;
 	}
@@ -643,6 +787,7 @@ public final class WorldAccel implements AutoCloseable {
 		if (this.tlasBuf != null) this.tlasBuf.free();
 		if (this.instBuf != null) this.instBuf.free();
 		if (this.heights != null) this.heights.free();
+		if (this.lightsBuf != null) this.lightsBuf.free();
 		this.probe.close();
 		vkDestroyFence(this.dev, this.fence, null);
 		vkDestroyCommandPool(this.dev, this.cmdPool, null);

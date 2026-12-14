@@ -85,6 +85,7 @@ Advanced settings are JVM flags:
 | `-Drtcraft.aoStrength=0.7` | Ray traced ambient occlusion strength (0 = off) |
 | `-Drtcraft.aoRays=3` | AO rays per pixel |
 | `-Drtcraft.bloom=0.45` | Bloom strength |
+| `-Drtcraft.lightShadows=1.0` | Strength of shadows from torches and other light blocks (0 = off) |
 | `-Drtcraft.debug=0` | 1 = shadow mask, 2 = normals, 3 = sky exposure, 4 = water detection, 5 = AO |
 
 ## Building

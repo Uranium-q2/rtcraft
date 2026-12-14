@@ -85,6 +85,7 @@ Zaawansowane ustawienia to flagi JVM:
 | `-Drtcraft.aoStrength=0.7` | Siła cieniowania kątów (AO) z RT (0 = wyłączone) |
 | `-Drtcraft.aoRays=3` | Liczba promieni AO na piksel |
 | `-Drtcraft.bloom=0.45` | Siła poświaty (bloom) |
+| `-Drtcraft.lightShadows=1.0` | Siła cieni od pochodni i innych świecących bloków (0 = brak) |
 | `-Drtcraft.debug=0` | 1 = maska cieni, 2 = kierunki powierzchni, 3 = ekspozycja na niebo, 4 = wykrywanie wody, 5 = AO |
 
 Flagi wpisuje się w launcherze: Instalacje → profil → Więcej opcji → Argumenty JVM.

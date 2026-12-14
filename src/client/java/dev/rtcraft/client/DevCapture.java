@@ -39,6 +39,13 @@ final class DevCapture {
 		SHOTS.add(new Shot("rtcraft-h-sky-noon", "tp @p 11.5 93 -41.5 90 -25", true, 0));
 		SHOTS.add(new Shot("rtcraft-h-sky-sunset", "time set 12200", true, 0));
 		SHOTS.add(new Shot("rtcraft-h-sky-night", "time set 18000", true, 0));
+		// a closed stone room with a torch, a soul torch and a pillar between them and the camera
+		SHOTS.add(new Shot("rtcraft-i-room-rt", "fill 0 120 -60 12 126 -48 stone hollow", true, 0));
+		SHOTS.add(new Shot("rtcraft-i-room-rt", "setblock 3 121 -57 torch", true, 0));
+		SHOTS.add(new Shot("rtcraft-i-room-rt", "setblock 9 121 -58 soul_torch", true, 0));
+		SHOTS.add(new Shot("rtcraft-i-room-rt", "fill 6 121 -55 6 124 -55 stone", true, 0));
+		SHOTS.add(new Shot("rtcraft-i-room-rt", "tp @p 10.5 122.2 -50.5 131 18", true, 0));
+		SHOTS.add(new Shot("rtcraft-i-room-vanilla", null, false, 0));
 		SHOTS.add(new Shot("rtcraft-g-settings", "#video", true, 0));
 	}
 
