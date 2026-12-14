@@ -22,7 +22,7 @@ final class DevCapture {
 	static {
 		String[] dirs = {"a", "b", "c", "d"};
 		for (int i = 0; i < dirs.length; i++) {
-			String turn = "execute as @p at @s run tp @s ~ ~ ~ " + (i == 0 ? "~" : "~90") + " 25";
+			String turn = i == 0 ? "execute as @p at @s run tp @s ~ ~22 ~ ~ 35" : "execute as @p at @s run tp @s ~ ~ ~ ~90 35";
 			SHOTS.add(new Shot("rtcraft-" + dirs[i] + "-rt", turn, true, 0));
 			SHOTS.add(new Shot("rtcraft-" + dirs[i] + "-vanilla", null, false, 0));
 		}
@@ -42,7 +42,12 @@ final class DevCapture {
 	static void tick(Minecraft mc) {
 		if (mc.level == null || mc.player == null) return;
 		ticksInWorld++;
-		if (ticksInWorld == 5) command(mc, "time set 1800");
+		if (ticksInWorld == 5) {
+			command(mc, "gamerule send_command_feedback false");
+			command(mc, "gamerule sendCommandFeedback false");
+			command(mc, "gamemode spectator @p");
+			command(mc, "time set 1800");
+		}
 		if (ticksInWorld < WARMUP_TICKS) return;
 
 		if (shot == -1) {
