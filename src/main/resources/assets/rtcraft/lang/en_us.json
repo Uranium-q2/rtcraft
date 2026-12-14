@@ -1,0 +1,8 @@
+{
+	
+	"options.rtcraft.header": "RTCraft (ray tracing)",
+	"options.rtcraft.enabled": "RT Graphics",
+	"options.rtcraft.enabled.tooltip": "Ray traced sun and moon shadows and water.",
+	"options.rtcraft.water": "RT Water",
+	"options.rtcraft.water.tooltip": "Waves, ray traced reflections, Fresnel and sun glint on water."
+}

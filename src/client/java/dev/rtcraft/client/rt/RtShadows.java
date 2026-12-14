@@ -42,6 +42,9 @@ public final class RtShadows implements AutoCloseable {
 	/** 0 = normal, 1 = shadow mask, 2 = normals, 3 = shadow strength (daylight x sky exposure). */
 	private static volatile int debug = Integer.getInteger("rtcraft.debug", 0);
 
+	private static final int PUSH_BYTES = 144;
+	private static final long START = System.nanoTime();
+
 	public static void setEnabled(boolean on) { enabled = on; }
 	public static void setDebugMode(int mode) { debug = mode; }
 
@@ -63,6 +66,7 @@ public final class RtShadows implements AutoCloseable {
 			vec4 light;       // xyz: direction towards the light, w: tan of the light's angular radius
 			vec4 params;      // x: strength (daylight, rain), y: traced radius in blocks, z: debug mode, w: tint
 			ivec4 info;       // x, y: size, z: rays per pixel, w: heightmap valid
+			vec4 sky;         // rgb: sky colour, w: time in seconds
 		} pc;
 
 		vec3 viewPos(ivec2 p) {
@@ -162,6 +166,88 @@ public final class RtShadows implements AutoCloseable {
 		""";
 
 	private static final String RESOLVE = COMMON + """
+		// Directional waves whose wavelengths divide 16 blocks, so the pattern stays put when the TLAS origin
+		// (a section corner) moves. Returns the surface normal.
+		vec3 waveNormal(vec2 x, float t) {
+			const vec3 W[6] = vec3[](vec3(3, 1, 1.1), vec3(-2, 5, 0.8), vec3(7, -3, 1.7),
+				vec3(-9, -11, 2.3), vec3(13, 6, 2.9), vec3(-17, 4, 3.4));
+			vec2 g = vec2(0.0);
+			for (int i = 0; i < 6; i++) {
+				vec2 k = W[i].xy * (6.2831853 / 16.0);
+				float slope = 0.05 / (1.0 + float(i) * 0.35);
+				g += normalize(k) * cos(dot(k, x) + W[i].z * t) * slope;
+			}
+			return normalize(vec3(-g.x, 1.0, -g.y));
+		}
+
+		// Water does not write depth, so the depth buffer shows the bottom. If that point lies in a water column
+		// (heightmap water plane, still water tops sit at y + 8/9) below the surface, intersect the view ray with
+		// the surface plane to get the real water point Pw (camera-relative).
+		bool findWater(vec3 P, vec3 rel, out vec3 Pw) {
+			Pw = P;
+			if (pc.info.w == 0) return false;
+			int R = int(pc.params.y);
+			int N = R * 2 + 16;
+			ivec2 hc = ivec2(floor(rel.xz)) + R;
+			if (any(lessThan(hc, ivec2(0))) || any(greaterThanEqual(hc, ivec2(N)))) return false;
+			int top = hm.top[N * N + hc.y * N + hc.x];
+			if (top < -100000000) return false;
+			float surf = float(top) + 0.889;
+			if (rel.y > surf + 0.16 || pc.cam.y <= surf + 0.02) return false; // above the water, or camera underwater
+			vec3 V = normalize(P);
+			if (V.y > -1e-4) return false;
+			Pw = V * ((surf - pc.cam.y) / V.y);
+			return true;
+		}
+
+		vec3 skyReflection(vec3 d) {
+			vec3 s = pc.sky.rgb;
+			vec3 horizon = mix(s, vec3(0.85, 0.9, 1.0), 0.45);
+			return mix(horizon, s, smoothstep(0.0, 0.45, d.y));
+		}
+
+		vec3 waterShade(ivec2 p, vec3 base, vec3 P, vec3 rel, float shadow, float k) {
+			vec3 V = normalize(P);
+			float dist = length(P);
+			// calm the waves with distance: fewer sparkles that alias into noise
+			vec3 N = normalize(mix(vec3(0.0, 1.0, 0.0), waveNormal(rel.xz, pc.sky.w), 1.0 / (1.0 + dist * 0.025)));
+			vec3 Rd = reflect(V, N);
+			if (Rd.y < 0.02) Rd = normalize(vec3(Rd.x, 0.02, Rd.z));
+			float cosT = clamp(dot(-V, N), 0.0, 1.0);
+			float F = 0.02 + 0.98 * pow(1.0 - cosT, 5.0);
+
+			vec3 refl = skyReflection(Rd);
+			rayQueryEXT q;
+			rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0xFF, rel + vec3(0.0, 0.03, 0.0), 0.0, Rd, 160.0);
+			while (rayQueryProceedEXT(q)) {}
+			if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+				float t = rayQueryGetIntersectionTEXT(q, true);
+				vec3 hp = P + Rd * t;
+				vec4 clip = inverse(pc.invViewProj) * vec4(hp, 1.0);
+				vec3 fallback = mix(vec3(0.10, 0.12, 0.09), pc.sky.rgb * 0.35, 0.5);
+				refl = fallback;
+				if (clip.w > 0.0) {
+					vec3 ndc = clip.xyz / clip.w;
+					vec2 uv = ndc.xy * 0.5 + 0.5;
+					if (all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
+						ivec2 sp = ivec2(uv * vec2(pc.info.xy));
+						float sd = texelFetch(depthTex, sp, 0).r;
+						// the reflected hit is visible on screen: reuse its shaded colour (RT-guided screen-space lookup)
+						if (abs(sd - ndc.z) <= 0.06 * max(ndc.z, 1e-5)) refl = texelFetch(colorTex, sp, 0).rgb;
+					}
+				}
+				refl = mix(refl, skyReflection(Rd), smoothstep(60.0, 160.0, t)); // distant hits fade into the sky
+			}
+			vec3 c = mix(base, refl, F * 0.95);
+			float R = pc.params.y;
+			vec2 h = abs(rel.xz - 8.0);
+			float edge = 1.0 - smoothstep(R - 24.0, R - 2.0, max(h.x, h.y)); // fade out at the edge of the traced area
+			// sun glint on the waves, blocked where the water is in shadow
+			float sun = pow(max(dot(Rd, pc.light.xyz), 0.0), 700.0) * 8.0 + pow(max(dot(Rd, pc.light.xyz), 0.0), 60.0) * 0.25;
+			c += sun * pc.params.x * (1.0 - shadow) * vec3(1.0, 0.93, 0.8);
+			return mix(base, c, edge);
+		}
+
 		void main() {
 			ivec2 p = ivec2(gl_GlobalInvocationID.xy);
 			ivec2 size = pc.info.xy;
@@ -172,11 +258,35 @@ public final class RtShadows implements AutoCloseable {
 			int debug = int(pc.params.z);
 			vec4 c = imageLoad(maskImg, p);
 			float k = c.g;
-			if (d0 <= 0.0 || (k <= 0.001 && debug == 0)) {
+			if (d0 <= 0.0) {
 				imageStore(outImg, p, debug == 0 ? col : vec4(1.0));
 				return;
 			}
 			vec3 n0 = octDecode(c.ba);
+			vec3 P = viewPos(p);
+			vec3 rel = P + pc.cam.xyz;
+			vec3 Pw;
+			bool water = pc.cam.w > 0.5 && findWater(P, rel, Pw);
+			if (debug == 4) {
+				// blue: water; red: no water column; green: point above the surface; yellow: camera below; magenta: off grid / disabled
+				vec3 dc = vec3(1.0, 0.0, 1.0);
+				int R = int(pc.params.y);
+				int N = R * 2 + 16;
+				ivec2 hc = ivec2(floor(rel.xz)) + R;
+				if (water) dc = vec3(0.2, 0.5, 1.0);
+				else if (pc.info.w != 0 && pc.cam.w > 0.5 && all(greaterThanEqual(hc, ivec2(0))) && all(lessThan(hc, ivec2(N)))) {
+					int top = hm.top[N * N + hc.y * N + hc.x];
+					if (top < -100000000) dc = vec3(1.0, 0.0, 0.0);
+					else if (rel.y > float(top) + 1.05) dc = vec3(0.0, 1.0, 0.0);
+					else dc = vec3(1.0, 1.0, 0.0);
+				}
+				imageStore(outImg, p, vec4(mix(col.rgb, dc, 0.6), 1.0));
+				return;
+			}
+			if (k <= 0.001 && !water && debug == 0) {
+				imageStore(outImg, p, col);
+				return;
+			}
 
 			// joint bilateral blur: same depth (relative, reversed Z ~ 1/z) and same facing only,
 			// so penumbrae get smooth while block edges stay sharp
@@ -207,7 +317,9 @@ public final class RtShadows implements AutoCloseable {
 			vec3 litTint = vec3(1.09, 1.03, 0.93);
 			float warm = pc.params.w * k * (1.0 - shadow) * clamp(ndl * 1.5, 0.0, 1.0);
 			vec3 mul = mix(vec3(1.0), litTint, warm) * mix(vec3(1.0), shadowTint, s);
-			imageStore(outImg, p, vec4(col.rgb * mul, col.a));
+			vec3 result = col.rgb * mul;
+			if (water) result = waterShade(p, result, Pw, Pw + pc.cam.xyz, shadow, k);
+			imageStore(outImg, p, vec4(result, col.a));
 		}
 		""";
 
@@ -230,6 +342,11 @@ public final class RtShadows implements AutoCloseable {
 		long t0 = System.nanoTime();
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			LongBuffer lb = stack.mallocLong(1);
+			VkPhysicalDeviceProperties props = VkPhysicalDeviceProperties.calloc(stack);
+			vkGetPhysicalDeviceProperties(this.dev.getPhysicalDevice(), props);
+			if (props.limits().maxPushConstantsSize() < PUSH_BYTES) {
+				throw new IllegalStateException("GPU allows only " + props.limits().maxPushConstantsSize() + " bytes of push constants");
+			}
 
 			VkDescriptorSetLayoutBinding.Buffer b = VkDescriptorSetLayoutBinding.calloc(6, stack);
 			int[] types = {
@@ -252,7 +369,7 @@ public final class RtShadows implements AutoCloseable {
 				.flags(VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT).maxSets(sets).pPoolSizes(ps), null, lb), "dsPool");
 			this.dsPool = lb.get(0);
 
-			VkPushConstantRange.Buffer pcr = VkPushConstantRange.calloc(1, stack).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(128);
+			VkPushConstantRange.Buffer pcr = VkPushConstantRange.calloc(1, stack).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT).offset(0).size(PUSH_BYTES);
 			check(vkCreatePipelineLayout(this.dev, VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
 				.pSetLayouts(stack.longs(this.dsLayout)).pPushConstantRanges(pcr), null, lb), "pipeLayout");
 			this.pipeLayout = lb.get(0);
@@ -295,7 +412,7 @@ public final class RtShadows implements AutoCloseable {
 
 	/** Records the shadow passes into the game's command stream. Called on the render thread after the level frame graph ran. */
 	public void render(RenderTarget main, CameraRenderState cam, SkyRenderState sky) {
-		if (!enabled || !this.haveProjection || IrisCheck.shaderPackInUse()) return;
+		if (!enabled || !RtConfig.enabled() || !this.haveProjection || IrisCheck.shaderPackInUse()) return;
 		if (sky.skybox != DimensionType.Skybox.OVERWORLD) return;
 		WorldAccel world = RtContext.world();
 		if (world == null || world.tlas() == 0) return;
@@ -376,15 +493,17 @@ public final class RtShadows implements AutoCloseable {
 				this.imagesFresh = false;
 			}
 
-			ByteBuffer push = stack.malloc(128);
+			ByteBuffer push = stack.malloc(PUSH_BYTES);
 			invViewProj.get(0, push);
 			push.putFloat(64, (float) (cam.pos.x - world.originX()));
 			push.putFloat(68, (float) (cam.pos.y - world.originY()));
 			push.putFloat(72, (float) (cam.pos.z - world.originZ()));
-			push.putFloat(76, 0f);
+			push.putFloat(76, RtConfig.water() ? 1f : 0f);
 			push.putFloat(80, light.x).putFloat(84, light.y).putFloat(88, light.z).putFloat(92, SOFTNESS);
 			push.putFloat(96, strength).putFloat(100, WorldAccel.radiusBlocks()).putFloat(104, debug).putFloat(108, TINT);
 			push.putInt(112, w).putInt(116, h).putInt(120, RAYS).putInt(124, heights != null ? 1 : 0);
+			push.putFloat(128, sky.skyColor.x()).putFloat(132, sky.skyColor.y()).putFloat(136, sky.skyColor.z());
+			push.putFloat(140, (float) ((System.nanoTime() - START) / 1e9 % 3600.0));
 
 			vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipeLayout, 0, stack.longs(set), null);
 			vkCmdPushConstants(cb, this.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push);

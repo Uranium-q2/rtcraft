@@ -47,7 +47,7 @@ paczka poleceń, więc gra nigdy nie czeka na ray tracing.
 | 1 | Włączenie rozszerzeń RT na urządzeniu gry + test na starcie | zrobione (154 ms, RTX 5070) |
 | 2 | BLAS na sekcję z bloków świata + TLAS co tick | zrobione (2028 sekcji, 1,6 mln trójkątów, 102 MB, sonda zgodna 4/4) |
 | 3 | Cienie RT od słońca i księżyca z miękkim półcieniem, z liśćmi, jaskinie zostają z oświetleniem vanilla | zrobione |
-| 4 | Ambient occlusion z RT + odbicia na wodzie | w planach |
+| 4 | Woda z RT (fale, odbicia, Fresnel, odblask słońca) + ambient occlusion z RT | woda zrobiona, AO w planach |
 | 5 | Globalne oświetlenie (jedno odbicie), akumulacja w czasie + odszumianie, liczenie w obniżonej rozdzielczości | w planach |
 | 6 | Integracja z Iris: udostępnienie TLAS i wyników RT shader packom (rozszerzenie Iris albo fork na LGPL) | w planach |
 
@@ -67,6 +67,11 @@ Obecne ograniczenia geometrii:
 
 ## Opcje
 
+W grze: **Opcje → Ustawienia grafiki → RTCraft (ray tracing)** ma dwa przełączniki: **Grafika RT** (wszystko,
+co rysuje RTCraft) i **Woda RT**. Zapisują się w `config/rtcraft.properties`.
+
+Zaawansowane ustawienia to flagi JVM:
+
 | Flaga JVM | Działanie |
 |---|---|
 | `-Drtcraft.disable=true` | Nigdy nie włączaj ray tracingu |
@@ -76,7 +81,7 @@ Obecne ograniczenia geometrii:
 | `-Drtcraft.shadowStrength=1.0` | Jak ciemne są cienie (0 = brak) |
 | `-Drtcraft.shadowSoftness=0.035` | Wielkość źródła światła (szerokość półcienia) |
 | `-Drtcraft.tint=1.0` | Ciepło-zimna korekta kolorów w świetle i w cieniu (0 = brak) |
-| `-Drtcraft.debug=0` | 1 = maska cieni, 2 = kierunki powierzchni, 3 = ekspozycja na niebo |
+| `-Drtcraft.debug=0` | 1 = maska cieni, 2 = kierunki powierzchni, 3 = ekspozycja na niebo, 4 = wykrywanie wody |
 
 Flagi wpisuje się w launcherze: Instalacje → profil → Więcej opcji → Argumenty JVM.
 

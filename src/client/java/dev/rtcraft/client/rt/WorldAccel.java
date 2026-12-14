@@ -19,6 +19,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -227,8 +228,8 @@ public final class WorldAccel implements AutoCloseable {
 			this.probeInFlight = false;
 			float gpu = this.probe.resultT();
 			RTCraftClient.LOG.info(
-				"RT world: {} sections, {} triangles, {} MB GPU, {} dirty | probe down: GPU t={} CPU t={} -> {}",
-				this.sections.size(), this.totalTriangles, this.alloc.liveBytes() / (1024 * 1024), this.dirty.size(),
+				"RT world: {} sections, {} triangles, {} MB GPU, {} dirty, {} water columns | probe down: GPU t={} CPU t={} -> {}",
+				this.sections.size(), this.totalTriangles, this.alloc.liveBytes() / (1024 * 1024), this.dirty.size(), this.waterColumns,
 				String.format("%.3f", gpu), String.format("%.3f", this.probeExpected),
 				(this.probeExpected < 0 && gpu < 0) || Math.abs(gpu - this.probeExpected) < 0.01 ? "MATCH" : "MISMATCH");
 		}
@@ -433,10 +434,15 @@ public final class WorldAccel implements AutoCloseable {
 
 	// ------------------------------------------------------------------ sky heightmap
 
-	/** Per chunk column: world Y of the first air block above the highest roof block, 256 entries (z*16+x). */
+	/**
+	 * Per chunk column, 512 entries (z*16+x): [0, 256) world Y of the first air block above the highest roof block,
+	 * [256, 512) world Y of the top water block when the column ends in water, else NO_WATER.
+	 */
+	private static final int NO_WATER = Integer.MIN_VALUE / 2;
 	private final Long2ObjectOpenHashMap<int[]> columnTops = new Long2ObjectOpenHashMap<>();
 	private GpuAlloc.Buf heights;
 	private int heightsOriginY;
+	private int waterColumns;
 
 	private int[] columnTops(int cx, int cz) {
 		long key = colKey(cx, cz);
@@ -444,12 +450,17 @@ public final class WorldAccel implements AutoCloseable {
 		if (tops != null) return tops;
 		LevelChunk chunk = getChunk(cx, cz);
 		if (chunk == null) return null;
-		tops = new int[256];
+		tops = new int[512];
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		int minY = this.level.getMinY();
 		for (int z = 0; z < 16; z++) {
 			for (int x = 0; x < 16; x++) {
 				int y = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+				// the heightmap may point at the top block or at the air above it: accept either
+				int surface = NO_WATER;
+				if (chunk.getBlockState(pos.set(x, y, z)).getFluidState().is(FluidTags.WATER)) surface = y;
+				else if (chunk.getBlockState(pos.set(x, y - 1, z)).getFluidState().is(FluidTags.WATER)) surface = y - 1;
+				tops[256 + z * 16 + x] = surface;
 				while (y >= minY && !roof(chunk.getBlockState(pos.set(x, y, z)))) y--;
 				tops[z * 16 + x] = y + 1;
 			}
@@ -461,9 +472,11 @@ public final class WorldAccel implements AutoCloseable {
 	/** Rebuilds the heightmap buffer around the current TLAS origin (relative Y). Old buffers are freed after in-flight frames. */
 	private void updateHeights() {
 		int n = (2 * RADIUS_CHUNKS + 1) * 16;
-		GpuAlloc.Buf buf = this.alloc.create((long) n * n * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuAlloc.Kind.UPLOAD, 16);
+		long plane = (long) n * n * 4;
+		GpuAlloc.Buf buf = this.alloc.create(plane * 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuAlloc.Kind.UPLOAD, 16);
 		int psx = this.originX >> 4, psz = this.originZ >> 4;
 		int open = Integer.MIN_VALUE / 2; // unknown column: treat as open sky
+		int wc = 0;
 		for (int dz = -RADIUS_CHUNKS; dz <= RADIUS_CHUNKS; dz++) {
 			for (int dx = -RADIUS_CHUNKS; dx <= RADIUS_CHUNKS; dx++) {
 				int[] tops = columnTops(psx + dx, psz + dz);
@@ -472,6 +485,9 @@ public final class WorldAccel implements AutoCloseable {
 					long row = buf.mapped + ((long) (bz + z) * n + bx) * 4;
 					for (int x = 0; x < 16; x++) {
 						MemoryUtil.memPutInt(row + x * 4L, tops == null ? open : tops[z * 16 + x] - this.originY);
+						int water = tops == null ? NO_WATER : tops[256 + z * 16 + x];
+						if (water != NO_WATER) wc++;
+						MemoryUtil.memPutInt(row + plane + x * 4L, water == NO_WATER ? NO_WATER : water - this.originY);
 					}
 				}
 			}
@@ -481,6 +497,7 @@ public final class WorldAccel implements AutoCloseable {
 		if (old != null) RtContext.defer(old::free);
 		this.heights = buf;
 		this.heightsOriginY = this.originY;
+		this.waterColumns = wc;
 	}
 
 	private static long colKey(int cx, int cz) {

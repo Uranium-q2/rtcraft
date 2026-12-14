@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.screens.options.VideoSettingsScreen;
 import net.minecraft.client.server.IntegratedServer;
 
 /**
@@ -22,14 +23,19 @@ final class DevCapture {
 	static {
 		String[] dirs = {"a", "b", "c", "d"};
 		for (int i = 0; i < dirs.length; i++) {
-			String turn = i == 0 ? "execute as @p at @s run tp @s ~ ~22 ~ ~ 35" : "execute as @p at @s run tp @s ~ ~ ~ ~90 35";
+			String turn = "tp @p 11.5 93 -41.5 " + (i * 90) + " 35";
 			SHOTS.add(new Shot("rtcraft-" + dirs[i] + "-rt", turn, true, 0));
 			SHOTS.add(new Shot("rtcraft-" + dirs[i] + "-vanilla", null, false, 0));
 		}
+		SHOTS.add(new Shot("rtcraft-e-water-rt", "tp @p 11.5 78 -30.5 0 14", true, 0));
+		SHOTS.add(new Shot("rtcraft-e-water-vanilla", null, false, 0));
+		SHOTS.add(new Shot("rtcraft-e-water-mask", null, true, 4));
+		SHOTS.add(new Shot("rtcraft-f-sunset-rt", "time set 12100", true, 0));
 		SHOTS.add(new Shot("rtcraft-d-mask", null, true, 1));
 		SHOTS.add(new Shot("rtcraft-d-normals", null, true, 2));
 		SHOTS.add(new Shot("rtcraft-d-sky", null, true, 3));
 		SHOTS.add(new Shot("rtcraft-d-noon", "time set 6000", true, 0));
+		SHOTS.add(new Shot("rtcraft-g-settings", "#video", true, 0));
 	}
 
 	private static final int WARMUP_TICKS = 300;
@@ -75,7 +81,13 @@ final class DevCapture {
 	private static void apply(Minecraft mc, Shot s) {
 		RtShadows.setEnabled(s.shadows);
 		RtShadows.setDebugMode(s.debug);
-		command(mc, s.command);
+		if ("#video".equals(s.command)) {
+			VideoSettingsScreen screen = new VideoSettingsScreen(null, mc, mc.options);
+			mc.setScreenAndShow(screen);
+			screen.mouseScrolled(screen.width / 2.0, screen.height / 2.0, 0.0, -1000.0); // scroll to the RTCraft section at the bottom
+		} else {
+			command(mc, s.command);
+		}
 		wait = SETTLE_TICKS;
 	}
 

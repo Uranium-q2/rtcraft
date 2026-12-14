@@ -25,6 +25,8 @@ Cały kod działa po stronie klienta i jest w `src/client/java/dev/rtcraft/clien
 | `mixin/LevelRendererMixin.java` | Uruchamia przebieg cieni po grafie klatki świata. |
 | `mixin/GameRendererMixin.java` | Przechwytuje macierz projekcji świata. |
 | `DevCapture.java` | Pomocnik `runRtCapture`: zrzuty z RT, bez RT i diagnostyczne. |
+| `rt/RtConfig.java` | Przełączniki gracza (grafika RT, woda RT), zapisywane w `config/rtcraft.properties`. |
+| `mixin/VideoSettingsScreenMixin.java` | Dodaje sekcję RTCraft do Ustawień grafiki. |
 
 ## Podpięcie pod backend renderpearl
 
@@ -104,8 +106,22 @@ rękę i interfejs. `GameRendererMixin` przechwytuje dokładną macierz projekcj
    niszczone przez `queueForDestroy` enkodera gry, czyli dopiero po zakończeniu każdej klatki, która mogła
    ich jeszcze używać.
 
-## Dalej: AO i odbicia (etap 4)
+## Woda z RT
 
-- Krótkie promienie AO z tych samych pozycji, uśredniane przez kilka klatek.
-- Odbicia na wodzie: wykrycie pikseli wody (maska wody gry), promień odbicia i kolor trafienia z tabeli
-  kolorów bloków dla każdej sekcji.
+Woda nie zapisuje głębi, więc na jej pikselach bufor głębi pokazuje dno. Bufor mapy wysokości ma drugą
+warstwę z wysokością powierzchni wody w każdej kolumnie. Jeśli punkt z głębi leży pod tą powierzchnią,
+promień widoku jest przecinany z płaszczyzną wody. W tym punkcie przebieg resolve liczy normalną z sześciu
+ruchomych fal (spokojniejszych w oddali), wysyła promień odbicia przez TLAS (do 160 bloków) i bierze kolor
+trafienia z ekranu, gdy jest widoczny, a w przeciwnym razie przyciemniony kolor przechodzący w niebo.
+Odbicie jest mieszane według przybliżenia Fresnela (Schlick), a tam, gdzie woda nie jest w cieniu,
+dochodzi odblask słońca. Efekt wygasa przy granicy obszaru RT.
+
+## Ustawienia
+
+`RtConfig` przechowuje przełączniki gracza (`enabled`, `water`) i zapisuje je w `config/rtcraft.properties`.
+`mixin/VideoSettingsScreenMixin.java` dodaje sekcję „RTCraft” z oboma przełącznikami na dole ekranu
+Ustawień grafiki.
+
+## Dalej: AO (etap 4)
+
+- Krótkie promienie AO z tych samych odtworzonych pozycji, sumowane przez kolejne klatki.
