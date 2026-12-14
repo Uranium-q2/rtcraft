@@ -681,6 +681,16 @@ public final class RtShadows implements AutoCloseable {
 	private final Matrix4f projection = new Matrix4f();
 	private boolean haveProjection;
 	private boolean loggedFirstFrame;
+	// GPU timing: a ring of timestamp pairs, read back a few frames later without waiting
+	private static final int TIMING_SLOTS = 4;
+	private final long queryPool;
+	private final double tickNs;
+	private final boolean[] slotUsed = new boolean[TIMING_SLOTS];
+	private int slot;
+	private double gpuMsSum;
+	private int gpuSamples;
+	private long lastTimingLog = System.nanoTime();
+	private int lastW, lastH;
 
 	RtShadows(VulkanDevice vulkanDevice) {
 		this.vd = vulkanDevice;
@@ -730,6 +740,11 @@ public final class RtShadows implements AutoCloseable {
 			this.bloomHPipeline = createPipeline(stack, "rtcraft_bloom_h.comp", bloomBlur(true));
 			this.bloomVPipeline = createPipeline(stack, "rtcraft_bloom_v.comp", bloomBlur(false));
 			this.compositePipeline = createPipeline(stack, "rtcraft_composite.comp", COMPOSITE);
+
+			check(vkCreateQueryPool(this.dev, VkQueryPoolCreateInfo.calloc(stack).sType$Default()
+				.queryType(VK_QUERY_TYPE_TIMESTAMP).queryCount(TIMING_SLOTS * 2), null, lb), "queryPool");
+			this.queryPool = lb.get(0);
+			this.tickNs = props.limits().timestampPeriod();
 
 			check(vkCreateSampler(this.dev, VkSamplerCreateInfo.calloc(stack).sType$Default()
 				.magFilter(VK_FILTER_NEAREST).minFilter(VK_FILTER_NEAREST).mipmapMode(VK_SAMPLER_MIPMAP_MODE_NEAREST)
@@ -848,6 +863,10 @@ public final class RtShadows implements AutoCloseable {
 			vkUpdateDescriptorSets(this.dev, wr, null);
 
 			VkCommandBuffer cb = enc.allocateAndBeginTransientCommandBuffer();
+			readTiming(stack);
+			int q0 = this.slot * 2;
+			vkCmdResetQueryPool(cb, this.queryPool, q0, 2);
+			vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, this.queryPool, q0);
 			// level rendering (and the tick's TLAS build) -> our reads
 			globalBarrier(stack, cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 				VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
@@ -920,6 +939,11 @@ public final class RtShadows implements AutoCloseable {
 			vkCmdCopyImage(cb, this.out.image, VK_IMAGE_LAYOUT_GENERAL, color.vkImage(), VK_IMAGE_LAYOUT_GENERAL, region);
 			globalBarrier(stack, cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
 				VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+			vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, this.queryPool, q0 + 1);
+			this.slotUsed[this.slot] = true;
+			this.slot = (this.slot + 1) % TIMING_SLOTS;
+			this.lastW = w;
+			this.lastH = h;
 			check(vkEndCommandBuffer(cb), "vkEndCommandBuffer");
 			enc.execute(cb);
 		}
@@ -927,6 +951,25 @@ public final class RtShadows implements AutoCloseable {
 			this.loggedFirstFrame = true;
 			RTCraftClient.LOG.info("RT shadows: first frame traced at {}x{}, light dir ({}, {}, {}), strength {}",
 				w, h, String.format("%.2f", light.x), String.format("%.2f", light.y), String.format("%.2f", light.z), String.format("%.2f", strength));
+		}
+	}
+
+	/** Reads the oldest timestamp pair if the GPU has finished it, and logs the average cost every 10 seconds. */
+	private void readTiming(MemoryStack stack) {
+		if (!this.slotUsed[this.slot]) return;
+		java.nio.LongBuffer res = stack.mallocLong(2);
+		int r = vkGetQueryPoolResults(this.dev, this.queryPool, this.slot * 2, 2, res, 8, VK_QUERY_RESULT_64_BIT);
+		this.slotUsed[this.slot] = false;
+		if (r != VK_SUCCESS) return;
+		this.gpuMsSum += (res.get(1) - res.get(0)) * this.tickNs / 1e6;
+		this.gpuSamples++;
+		long now = System.nanoTime();
+		if (now - this.lastTimingLog > 10_000_000_000L && this.gpuSamples > 0) {
+			RTCraftClient.LOG.info("RTCraft GPU time: {} ms per frame at {}x{} ({} frames)",
+				String.format("%.2f", this.gpuMsSum / this.gpuSamples), this.lastW, this.lastH, this.gpuSamples);
+			this.gpuMsSum = 0;
+			this.gpuSamples = 0;
+			this.lastTimingLog = now;
 		}
 	}
 
@@ -950,6 +993,7 @@ public final class RtShadows implements AutoCloseable {
 		if (this.bloomB != null) this.bloomB.free();
 		this.dummyHeights.free();
 		vkDestroySampler(this.dev, this.sampler, null);
+		vkDestroyQueryPool(this.dev, this.queryPool, null);
 		for (long pipe : new long[] {this.bloomDownPipeline, this.bloomHPipeline, this.bloomVPipeline, this.compositePipeline}) {
 			vkDestroyPipeline(this.dev, pipe, null);
 		}
