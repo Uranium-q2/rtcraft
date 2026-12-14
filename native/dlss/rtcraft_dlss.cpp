@@ -131,6 +131,7 @@ EXPORT int rtdlss_evaluate(void *cmd,
 		long long colorImg, long long colorView, int colorFmt,
 		long long depthImg, long long depthView, int depthFmt,
 		long long mvImg, long long mvView, int mvFmt,
+		long long biasImg, long long biasView, int biasFmt,
 		long long outImg, long long outView, int outFmt,
 		int renderW, int renderH, int outW, int outH,
 		float jitterX, float jitterY, float mvScaleX, float mvScaleY, int reset, float frameMs) {
@@ -139,11 +140,15 @@ EXPORT int rtdlss_evaluate(void *cmd,
 	NVSDK_NGX_Resource_VK depth = res(depthImg, depthView, depthFmt, renderW, renderH, true, false);
 	NVSDK_NGX_Resource_VK mv = res(mvImg, mvView, mvFmt, renderW, renderH, false, false);
 	NVSDK_NGX_Resource_VK out = res(outImg, outView, outFmt, outW, outH, false, true);
+	// optional: 1 where DLSS should trust this frame over its history (particles, things seen through glass)
+	NVSDK_NGX_Resource_VK bias = {};
+	if (biasView) bias = res(biasImg, biasView, biasFmt, renderW, renderH, false, false);
 	NVSDK_NGX_VK_DLSS_Eval_Params e = {};
 	e.Feature.pInColor = &color;
 	e.Feature.pInOutput = &out;
 	e.pInDepth = &depth;
 	e.pInMotionVectors = &mv;
+	if (biasView) e.pInBiasCurrentColorMask = &bias;
 	e.InJitterOffsetX = jitterX;
 	e.InJitterOffsetY = jitterY;
 	e.InRenderSubrectDimensions.Width = (unsigned)renderW;

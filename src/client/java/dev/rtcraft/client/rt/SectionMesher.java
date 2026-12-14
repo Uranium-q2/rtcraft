@@ -76,7 +76,18 @@ public final class SectionMesher {
 		for (int y = 0; y < 16; y++) {
 			for (int z = 0; z < 16; z++) {
 				for (int x = 0; x < 16; x++) {
-					if (glass[(y * 16 + z) * 16 + x] == 0) continue;
+					int g = glass[(y * 16 + z) * 16 + x];
+					if (g == 0) continue;
+					if ((g & PANE) != 0) {
+						// a pane is a thin slab along its connections, not a cube: the view past its sides
+						// must not count as "through the glass"
+						boolean n = (g & PANE_N) != 0, e = (g & PANE_E) != 0, s = (g & PANE_S) != 0, w = (g & PANE_W) != 0;
+						final float lo = 7f / 16f, hi = 9f / 16f;
+						if (n || s) box(v, ix, fc, x, y, z, lo, 0f, n ? 0f : lo, hi, 1f, s ? 1f : hi);
+						if (e || w) box(v, ix, fc, x, y, z, w ? 0f : lo, 0f, lo, e ? 1f : hi, 1f, hi);
+						if (!n && !s && !e && !w) box(v, ix, fc, x, y, z, lo, 0f, lo, hi, 1f, hi);
+						continue;
+					}
 					for (int f = 0; f < 6; f++) {
 						int[] d = DIR[f];
 						int nx = x + d[0], ny = y + d[1], nz = z + d[2];
@@ -97,6 +108,25 @@ public final class SectionMesher {
 			}
 		}
 		return new Mesh(v.toFloatArray(), ix.toIntArray(), fc.toIntArray());
+	}
+
+	/** Glass word bits (above the 0xRRGGBB colour and the 1 << 24 "glass" flag): a pane and its connections. */
+	public static final int PANE = 1 << 25, PANE_N = 1 << 26, PANE_E = 1 << 27, PANE_S = 1 << 28, PANE_W = 1 << 29;
+
+	/** All six faces of the box (x0..x1, y0..y1, z0..z1 inside block x, y, z), every face tagged with that block. */
+	private static void box(FloatArrayList v, IntArrayList ix, IntArrayList fc, int x, int y, int z,
+			float x0, float y0, float z0, float x1, float y1, float z1) {
+		for (int f = 0; f < 6; f++) {
+			int base = v.size() / 3;
+			for (int[] c : CORNERS[f]) {
+				v.add(x + (c[0] == 0 ? x0 : x1));
+				v.add(y + (c[1] == 0 ? y0 : y1));
+				v.add(z + (c[2] == 0 ? z0 : z1));
+			}
+			ix.add(base); ix.add(base + 1); ix.add(base + 2);
+			ix.add(base); ix.add(base + 2); ix.add(base + 3);
+			fc.add(x | y << 4 | z << 8 | f << 12);
+		}
 	}
 
 	private SectionMesher() {}

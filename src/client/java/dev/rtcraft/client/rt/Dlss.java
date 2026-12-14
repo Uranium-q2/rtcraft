@@ -85,6 +85,7 @@ public final class Dlss {
 					JAVA_LONG, JAVA_LONG, JAVA_INT,
 					JAVA_LONG, JAVA_LONG, JAVA_INT,
 					JAVA_LONG, JAVA_LONG, JAVA_INT,
+					JAVA_LONG, JAVA_LONG, JAVA_INT,
 					JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
 					JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, JAVA_FLOAT));
 			hRelease = linker.downcallHandle(lib.findOrThrow("rtdlss_release"), FunctionDescriptor.ofVoid());
@@ -166,11 +167,12 @@ public final class Dlss {
 	}
 
 	public static int evaluate(long cmd, long colorImg, long colorView, int colorFmt, long depthImg, long depthView, int depthFmt,
-			long mvImg, long mvView, int mvFmt, long outImg, long outView, int outFmt, int rw, int rh, int ow, int oh,
+			long mvImg, long mvView, int mvFmt, long biasImg, long biasView, int biasFmt,
+			long outImg, long outView, int outFmt, int rw, int rh, int ow, int oh,
 			float jx, float jy, float mvx, float mvy, boolean reset, float frameMs) {
 		try {
 			return (int) hEvaluate.invokeExact(MemorySegment.ofAddress(cmd), colorImg, colorView, colorFmt, depthImg, depthView, depthFmt,
-				mvImg, mvView, mvFmt, outImg, outView, outFmt, rw, rh, ow, oh, jx, jy, mvx, mvy, reset ? 1 : 0, frameMs);
+				mvImg, mvView, mvFmt, biasImg, biasView, biasFmt, outImg, outView, outFmt, rw, rh, ow, oh, jx, jy, mvx, mvy, reset ? 1 : 0, frameMs);
 		} catch (Throwable t) {
 			throw new RuntimeException(t);
 		}
@@ -214,7 +216,8 @@ public final class Dlss {
 				Files.createDirectories(target);
 				Path dst = target.resolve(f);
 				byte[] data = in.readAllBytes();
-				if (!Files.isRegularFile(dst) || Files.size(dst) != data.length) {
+				// compare the bytes, not the size: a rebuilt bridge often has the same size
+				if (!Files.isRegularFile(dst) || !java.util.Arrays.equals(Files.readAllBytes(dst), data)) {
 					try {
 						Files.write(dst, data);
 					} catch (IOException locked) {

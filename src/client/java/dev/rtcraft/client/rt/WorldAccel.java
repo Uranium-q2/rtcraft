@@ -793,6 +793,13 @@ public final class WorldAccel implements AutoCloseable {
 					BlockState bs = self.getBlockState(x, y, z);
 					this.snapStates[(y * 16 + z) * 16 + x] = bs;
 					int gc = glassColour(bs);
+					if (gc != 0 && bs.getBlock() instanceof net.minecraft.world.level.block.CrossCollisionBlock) {
+						gc |= SectionMesher.PANE
+							| (bs.getValue(net.minecraft.world.level.block.CrossCollisionBlock.NORTH) ? SectionMesher.PANE_N : 0)
+							| (bs.getValue(net.minecraft.world.level.block.CrossCollisionBlock.EAST) ? SectionMesher.PANE_E : 0)
+							| (bs.getValue(net.minecraft.world.level.block.CrossCollisionBlock.SOUTH) ? SectionMesher.PANE_S : 0)
+							| (bs.getValue(net.minecraft.world.level.block.CrossCollisionBlock.WEST) ? SectionMesher.PANE_W : 0);
+					}
 					this.snapGlass[(y * 16 + z) * 16 + x] = gc;
 					hasGlass |= gc != 0;
 					occ[SectionMesher.idx(x + 1, y + 1, z + 1)] = occludes(bs);

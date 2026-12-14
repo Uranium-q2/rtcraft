@@ -462,6 +462,7 @@ public final class RtUpscale implements AutoCloseable {
 				srcTex.vkImage(), srcView.vkImageView(), VulkanConst.toVk(srcTex.getFormat()),
 				depthTex.vkImage(), depthView.vkImageView(), VulkanConst.toVk(depthTex.getFormat()),
 				this.mv.image, this.mv.view, VK_FORMAT_R16G16_SFLOAT,
+				0L, 0L, VK_FORMAT_R8_UNORM, // no bias mask
 				this.out.image, this.out.view, VK_FORMAT_R8G8B8A8_UNORM,
 				rw, rh, w, h, jitter.x, jitter.y, 1f, 1f, reset, frameMs);
 			if (r != 0) {
