@@ -904,8 +904,15 @@ public final class RtShadows implements AutoCloseable {
 			// sun glint on the waves, blocked where the water is in shadow
 			float RdL = max(dot(Rd, pc.light.xyz), 0.0);
 			// a tight, sparkly glint (looking down at a high sun used to show a big white blob)
-			float sun = pow(RdL, 700.0) * 30.0 + pow(RdL, 90.0) * 0.6 + pow(RdL, 12.0) * 0.03;
-			c += sun * pc.params.x * (1.0 - shadow) * sunColor();
+			float sun = pow(RdL, 700.0) * 30.0 * (1.0 - shadow);
+			// the broad sheen also comes from the bright sky around the sun, so the waves stay visible in the shade of
+			// trees, piers and overhangs (only the sharp sun sparkle needs the sun itself)
+			sun += (pow(RdL, 90.0) * 0.6 + pow(RdL, 12.0) * 0.03) * mix(1.0, 0.45, shadow);
+			c += sun * pc.params.x * sunColor();
+			// the waves' own light and dark sides, in sun and shade alike
+			vec2 ld = pc.light.xz + vec2(1e-4);
+			float tilt = dot(N.xz, normalize(ld)) * 1.6 + dot(N.xz, normalize(-V.xz + vec2(1e-4))) * 0.9;
+			c *= 1.0 + clamp(tilt, -0.25, 0.25);
 			return mix(shadedBottom, c, edge);
 		}
 
