@@ -6,6 +6,7 @@
 		"ClientLevelMixin",
 		"GameRendererMixin",
 		"LevelRendererMixin",
+		"VideoSettingsScreenMixin",
 		"VulkanDeviceMixin",
 		"VulkanFeatureSetsMixin"
 	],

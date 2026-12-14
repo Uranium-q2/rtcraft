@@ -1,0 +1,8 @@
+{
+	
+	"options.rtcraft.header": "RTCraft (ray tracing)",
+	"options.rtcraft.enabled": "Grafika RT",
+	"options.rtcraft.enabled.tooltip": "Cienie od słońca i księżyca oraz woda liczone ray tracingiem.",
+	"options.rtcraft.water": "Woda RT",
+	"options.rtcraft.water.tooltip": "Fale, odbicia liczone ray tracingiem, efekt Fresnela i odblask słońca na wodzie."
+}

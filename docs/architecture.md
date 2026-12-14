@@ -25,6 +25,8 @@ All code is client-side, in `src/client/java/dev/rtcraft/client/`.
 | `mixin/LevelRendererMixin.java` | Runs the shadow pass after the level frame graph. |
 | `mixin/GameRendererMixin.java` | Captures the level projection matrix. |
 | `DevCapture.java` | `runRtCapture` helper: before/after and debug screenshots. |
+| `rt/RtConfig.java` | Player switches (RT graphics, RT water), saved to `config/rtcraft.properties`. |
+| `mixin/VideoSettingsScreenMixin.java` | Adds the RTCraft section to Video Settings. |
 
 ## Hooking into the renderpearl backend
 
@@ -102,8 +104,22 @@ the GUI. `GameRendererMixin` captures the exact level projection, including view
 6. **Lifetime.** Descriptor sets, replaced images, removed BLASes and old TLAS buffers are destroyed through
    the encoder's `queueForDestroy`, i.e. only after every frame that could still use them has finished.
 
-## Next: AO and reflections (stage 4)
+## Ray traced water
+
+Water does not write depth, so on water pixels the depth buffer holds the bottom. The heightmap buffer has a
+second plane with the water surface height per column. If the depth point lies below that surface, the view
+ray is intersected with the surface plane. At that point the resolve pass builds a normal from six moving
+waves (calmer with distance), traces a reflection ray through the TLAS (up to 160 blocks), and takes the
+colour of the hit from the screen when it is visible, else from a dim fallback that fades into the sky
+colour. The reflection is mixed in with Schlick Fresnel, and a sun glint is added where the surface is not
+in shadow. The effect fades out at the edge of the traced area.
+
+## Settings
+
+`RtConfig` holds the player switches (`enabled`, `water`) and saves them to `config/rtcraft.properties`.
+`mixin/VideoSettingsScreenMixin.java` adds an "RTCraft" section with both switches at the bottom of the
+Video Settings screen.
+
+## Next: AO (stage 4)
 
 - Short AO rays from the same reconstructed positions, accumulated over frames.
-- Reflections on water: detect water pixels (the game's water mask), trace a reflection ray and shade the
-  hit from a per-section block colour table.

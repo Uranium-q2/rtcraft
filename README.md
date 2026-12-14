@@ -47,7 +47,7 @@ is never blocked waiting for RT work.
 | 1 | Enable ray query extensions on the game's device + RT self-test | done (154 ms, RTX 5070) |
 | 2 | Per-section BLAS from world blocks + TLAS every tick | done (2028 sections, 1.6 M triangles, 102 MB, probe 4/4 match) |
 | 3 | Ray traced sun and moon shadows with soft penumbrae, leaves included, caves left to vanilla light | done |
-| 4 | RT ambient occlusion + water reflections | planned |
+| 4 | Ray traced water (waves, reflections, Fresnel, sun glint) + RT ambient occlusion | water done, AO planned |
 | 5 | One-bounce GI, temporal accumulation + denoising, reduced-resolution tracing | planned |
 | 6 | Iris integration: expose the TLAS / RT results to shader packs (extend Iris or LGPL fork) | planned |
 
@@ -67,6 +67,11 @@ Known limitations of the current geometry:
 
 ## Options
 
+In game: **Options → Video Settings → RTCraft (ray tracing)** has two switches, **RT Graphics** (everything
+RTCraft draws) and **RT Water**. They are saved to `config/rtcraft.properties`.
+
+Advanced settings are JVM flags:
+
 | JVM flag | Effect |
 |---|---|
 | `-Drtcraft.disable=true` | Never enable ray tracing |
@@ -76,7 +81,7 @@ Known limitations of the current geometry:
 | `-Drtcraft.shadowStrength=1.0` | How dark shadows are (0 = off) |
 | `-Drtcraft.shadowSoftness=0.035` | Size of the light source (penumbra width) |
 | `-Drtcraft.tint=1.0` | Warm/cool colour grading of lit and shadowed areas (0 = none) |
-| `-Drtcraft.debug=0` | 1 = shadow mask, 2 = normals, 3 = sky exposure |
+| `-Drtcraft.debug=0` | 1 = shadow mask, 2 = normals, 3 = sky exposure, 4 = water detection |
 
 ## Building
 
