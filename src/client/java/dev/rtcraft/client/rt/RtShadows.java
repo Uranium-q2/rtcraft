@@ -112,6 +112,23 @@ public final class RtShadows implements AutoCloseable {
 		const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 		// interleaved gradient noise: stable per pixel, low discrepancy between neighbours
+		float hash2(vec2 p) {
+			uvec2 q = uvec2(ivec2(p)) * uvec2(1597334673u, 3812015801u);
+			uint n = (q.x ^ q.y) * 1597334673u;
+			n ^= n >> 16;
+			return float(n) * (1.0 / 4294967295.0);
+		}
+		float hash3(vec3 p) {
+			uvec3 q = uvec3(ivec3(p)) * uvec3(1597334673u, 3812015801u, 2798796415u);
+			uint n = (q.x ^ q.y ^ q.z) * 1597334673u;
+			n ^= n >> 16;
+			return float(n) * (1.0 / 4294967295.0);
+		}
+		float vnoise(vec2 x) {
+			vec2 i = floor(x), f = fract(x);
+			f = f * f * (3.0 - 2.0 * f);
+			return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y);
+		}
 		float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 
 		// sunlight colour: golden near the horizon, near white at noon
@@ -474,23 +491,6 @@ public final class RtShadows implements AutoCloseable {
 
 		// ---------------------------------------------------------------- custom sky
 		// integer hashes (sin-based ones lose precision far from the origin and show straight seams)
-		float hash2(vec2 p) {
-			uvec2 q = uvec2(ivec2(p)) * uvec2(1597334673u, 3812015801u);
-			uint n = (q.x ^ q.y) * 1597334673u;
-			n ^= n >> 16;
-			return float(n) * (1.0 / 4294967295.0);
-		}
-		float hash3(vec3 p) {
-			uvec3 q = uvec3(ivec3(p)) * uvec3(1597334673u, 3812015801u, 2798796415u);
-			uint n = (q.x ^ q.y ^ q.z) * 1597334673u;
-			n ^= n >> 16;
-			return float(n) * (1.0 / 4294967295.0);
-		}
-		float vnoise(vec2 x) {
-			vec2 i = floor(x), f = fract(x);
-			f = f * f * (3.0 - 2.0 * f);
-			return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y);
-		}
 		// water caustics: sunlight focused by the moving waves into bright wobbly lines on what lies under water.
 		// x: world XZ of the lit point, already shifted along the sun ray up to the surface
 		float caustic(vec2 x, float t) {
@@ -786,7 +786,9 @@ public final class RtShadows implements AutoCloseable {
 			}
 			vec3 res = c * lightAt * T + fogCol * (1.0 - T);
 
-			int STEPS = int(pc.quality.y);
+			// normally traced at quarter resolution in the shafts pass and blurred in the composite (per pixel here
+			// the step jitter showed as dots, more the deeper the camera); negative steps: no composite, trace here
+			int STEPS = int(-pc.quality.y);
 			if (STEPS > 0 && pc.light.y > 0.05 && pc.params.x > 0.0) {
 				float maxT = min(dist, 40.0);
 				// interleaved gradient noise instead of white noise: a fine even dither, not random specks
@@ -1129,6 +1131,26 @@ public final class RtShadows implements AutoCloseable {
 			}
 			if (debug == 0) result = rtSurface(result, P, n0, s, ao, gi);
 			if (water) result = rtWater(waterShade(p, result, Pw, Pw + pc.cam.xyz, P, shadow, k), Pw);
+			else if (pc.cam.w > 0.5 && debug == 0 && !under) {
+				// water seen through stained glass: the glass wrote depth, so look past it for the water surface,
+				// shade that like any water and put the glass colour back over it
+				float gd = length(P);
+				vec3 Vg = P / max(gd, 1e-4);
+				vec3 Tg = glassTint(pc.cam.xyz, Vg, gd + 0.05);
+				if (any(lessThan(Tg, vec3(0.999)))) {
+					rayQueryEXT gq;
+					rayQueryInitializeEXT(gq, tlas, gl_RayFlagsOpaqueEXT, 0x01, rel + Vg * 0.02, 0.0, Vg, 160.0);
+					while (rayQueryProceedEXT(gq)) {}
+					if (rayQueryGetIntersectionTypeEXT(gq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+						vec3 Pb = P + Vg * (0.02 + rayQueryGetIntersectionTEXT(gq, true));
+						vec3 Pw2;
+						if (findWater(Pb, Pb + pc.cam.xyz, Pw2) && length(Pw2) > gd - 0.05) {
+							vec3 wc = rtWater(waterShade(p, result, Pw2, Pw2 + pc.cam.xyz, Pb, shadow, k), Pw2);
+							result = mix(wc * mix(vec3(1.0), Tg, 0.85), result, 0.3);
+						}
+					}
+				}
+			}
 
 			// light scattered towards the camera around the sun: distant terrain glows warm at sunrise and sunset
 			vec3 Pv = water ? Pw : P;
@@ -1207,6 +1229,39 @@ public final class RtShadows implements AutoCloseable {
 			ivec2 bs = (pc.info.xy + 3) / 4;
 			if (q.x >= bs.x || q.y >= bs.y) return;
 			int steps = int(pc.quality.y);
+			if (pc.uw.x > 0.5) {
+				// camera under water: light shafts through the waves (see underwater())
+				float accU = 0.0;
+				if (steps > 0 && pc.light.y > 0.05 && pc.params.x > 0.0 && pc.params.z == 0.0) {
+					ivec2 pu = min(q * 4 + 2, pc.info.xy - 1);
+					float du = texelFetch(depthTex, pu, 0).r;
+					vec2 ndcU = (vec2(pu) + 0.5) / vec2(pc.info.xy) * 2.0 - 1.0;
+					vec4 wu = pc.invViewProj * vec4(ndcU, max(du, 1e-5), 1.0);
+					vec3 PU = wu.xyz / wu.w;
+					float distU = du <= 0.0 ? 72.0 : length(PU);
+					vec3 VU = normalize(PU);
+					float surf = pc.uw.y, camY = pc.sunDir.w;
+					float maxT = min(distU, 40.0);
+					float jit = ign(vec2(q) + vec2(3.0, 11.0));
+					for (int i = 0; i < steps; i++) {
+						float tt = (float(i) + jit) / float(steps) * maxT;
+						vec3 x = VU * tt;
+						float wy = camY + x.y;
+						if (wy > surf) break;
+						float toSurf = (surf - wy) / pc.light.y;
+						rayQueryEXT rq;
+						rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0x01, x + pc.cam.xyz, 0.02, pc.light.xyz, toSurf);
+						while (rayQueryProceedEXT(rq)) {}
+						if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) continue;
+						vec2 exitXZ = pc.world.xy + x.xz + pc.light.xz * toSurf;
+						float shaft = smoothstep(0.3, 0.85, vnoise(exitXZ * 0.42 + vec2(pc.sky.w * 0.21, pc.sky.w * 0.13)));
+						accU += shaft * exp(-0.09 * tt - 0.035 * toSurf);
+					}
+					accU *= maxT / float(steps);
+				}
+				imageStore(bloomB, q, vec4(0.0, 0.0, accU, 1.0));
+				return;
+			}
 			if (steps <= 0 || pc.extra2.x < 0.5 || pc.light.y < 0.0 || pc.params.x < 0.01 || pc.uw.x > 0.5 || pc.params.z != 0.0) {
 				imageStore(bloomB, q, vec4(0.0));
 				return;
@@ -1258,6 +1313,14 @@ public final class RtShadows implements AutoCloseable {
 				}
 			}
 			s /= max(ws, 1e-4);
+			if (pc.uw.x > 0.5) {
+				// under-water shafts, blurred like the ones in the air
+				vec2 ndcU = (vec2(p) + 0.5) / vec2(pc.info.xy) * 2.0 - 1.0;
+				vec4 wU = pc.invViewProj * vec4(ndcU, 0.5, 1.0);
+				vec3 VU = normalize(wU.xyz / wU.w);
+				float phaseU = 0.35 + 1.8 * pow(max(dot(VU, pc.light.xyz), 0.0), 4.0);
+				return sunColor() * vec3(0.6, 0.95, 0.9) * s.z * phaseU * 0.13 * pc.params.x;
+			}
 			if (pc.quality.y <= 0.0 || pc.extra2.x < 0.5 || pc.light.y < 0.0 || pc.params.x < 0.01 || pc.uw.x > 0.5 || pc.params.z != 0.0) return vec3(0.0);
 			float acc = max(s.x - s.y, 0.0) + 0.12 * s.x;
 			vec2 ndc = (vec2(p) + 0.5) / vec2(pc.info.xy) * 2.0 - 1.0;
@@ -1750,7 +1813,7 @@ public final class RtShadows implements AutoCloseable {
 			float wet = Minecraft.getInstance().level != null ? Minecraft.getInstance().level.getRainLevel(1f) : 0f;
 			push.putFloat(240, (float) (sky.moonPhase.ordinal() * Math.PI / 4.0)).putFloat(244, pbrOn ? 1f : 0f)
 				.putFloat(248, this.pbrRes).putFloat(252, WET ? wet : 0f);
-			push.putFloat(224, q.giRays).putFloat(228, q.shaftSteps).putFloat(232, hand[0]).putInt(236, hand[1]);
+			push.putFloat(224, q.giRays).putFloat(228, grade ? q.shaftSteps : -q.shaftSteps).putFloat(232, hand[0]).putInt(236, hand[1]);
 
 			vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipeLayout, 0, stack.longs(set), null);
 			vkCmdPushConstants(cb, this.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
