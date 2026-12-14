@@ -490,7 +490,7 @@ public final class RtShadows implements AutoCloseable {
 			float n2 = vnoise(x * 0.83 - vec2(t * 0.09, -t * 0.12) + n1 * 1.3);
 			float r = 1.0 - abs(n2 * 2.0 - 1.0);
 			float r2 = 1.0 - abs(vnoise(x * 1.7 + vec2(-t * 0.15, t * 0.05) + n2) * 2.0 - 1.0);
-			return pow(r, 8.0) * 0.8 + pow(r2, 10.0) * 0.5;
+			return pow(r, 5.0) * 0.7 + pow(r2, 7.0) * 0.35;
 		}
 
 		float fbm(vec2 x) {
@@ -751,6 +751,7 @@ public final class RtShadows implements AutoCloseable {
 		// Camera under water: light fades with depth, the view fades into dark green-teal water, and sunlight
 		// coming through the waves forms ray traced shafts (each step checks if the sun reaches it through the
 		// blocks above). Night vision and conduit power keep it bright, as in vanilla.
+		float gSunShadow = 0.0; // the shaded pixel's sun shadow (0 lit, 1 shadowed), set by main before underwater()
 		vec3 underwater(vec3 c, vec3 P, bool skyPix, ivec2 p) {
 			float nv = pc.uw.z;
 			float surf = pc.uw.y;
@@ -765,10 +766,13 @@ public final class RtShadows implements AutoCloseable {
 			vec3 T = exp(-ext * dist);
 			vec3 fogCol = RT_UNDERWATER_FOG * day * mix(exp(-0.04 * camDepth), 1.0, nv) * mix(1.0, 1.6, nv);
 			if (!skyPix && pc.params.x > 0.0 && pc.light.y > 0.05) {
-				// caustics on the floor and walls around the camera
+				// caustics on the sunlit floor and walls around the camera, only in shallow water (by about 2.5 blocks
+				// under the surface they are gone) and never inside a shadow
 				float below = max(surf - pointY, 0.0);
 				vec2 cx = pc.world.xy + (V * dist).xz + pc.light.xz / pc.light.y * below;
-				float fadeC = exp(-0.06 * below) * smoothstep(48.0, 8.0, dist);
+				float fadeC = (1.0 - smoothstep(0.4, 2.5, below)) * smoothstep(48.0, 8.0, dist) * (1.0 - gSunShadow) * 0.5;
+				// the water surface seen from below (it writes depth there) is not a floor: no caustic lines on it
+				fadeC *= smoothstep(0.05, 0.3, below);
 				c *= 1.0 + caustic(cx, pc.sky.w) * 1.8 * fadeC * pc.params.x * RT_CAUSTICS;
 			}
 			vec3 res = c * lightAt * T + fogCol * (1.0 - T);
@@ -1004,6 +1008,9 @@ public final class RtShadows implements AutoCloseable {
 			if (debug == 6) { imageStore(outImg, p, vec4(gi * 2.0, 1.0)); return; }
 
 			float s = shadow * k;
+			// seen from under water, light scattered in the water fills the shadows on the bottom
+			if (under && P.y + pc.sunDir.w < pc.uw.y) s *= 0.5;
+			gSunShadow = s;
 			float ndl = dot(n0, pc.light.xyz);
 			// shadow: darker and bluish (only sky light remains); sunlight: warm, golden when the sun is low
 			vec3 shadowTint = RT_SHADOW_TINT;
