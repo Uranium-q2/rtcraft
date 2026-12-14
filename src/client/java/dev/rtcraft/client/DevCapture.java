@@ -46,11 +46,16 @@ final class DevCapture {
 		SHOTS.add(new Shot("rtcraft-i-room-rt", "fill 6 121 -55 6 124 -55 stone", true, 0));
 		SHOTS.add(new Shot("rtcraft-i-room-rt", "tp @p 10.5 122.2 -50.5 131 18", true, 0));
 		SHOTS.add(new Shot("rtcraft-i-room-vanilla", null, false, 0));
+		SHOTS.add(new Shot("rtcraft-j-scale100", "tp @p 11.5 78 -30.5 0 14", true, 0));
+		SHOTS.add(new Shot("rtcraft-j-scale100", "time set 1800", true, 0));
+		SHOTS.add(new Shot("rtcraft-j-scale67", "#scale:67", true, 0));
+		SHOTS.add(new Shot("rtcraft-j-scale50", "#scale:50", true, 0));
+		SHOTS.add(new Shot("rtcraft-j-scale50b", null, true, 0));
 		SHOTS.add(new Shot("rtcraft-g-settings", "#video", true, 0));
 	}
 
 	private static final int WARMUP_TICKS = 300;
-	private static final int SETTLE_TICKS = 15;
+	private static final int SETTLE_TICKS = 40;
 
 	private static int ticksInWorld;
 	private static int shot = -1;
@@ -76,6 +81,7 @@ final class DevCapture {
 		if (--wait > 0) return;
 
 		Shot s = SHOTS.get(shot);
+		RTCraftClient.LOG.info("Dev capture: {} at {} FPS (render scale {}%)", s.name, mc.getFps(), dev.rtcraft.client.rt.RtConfig.renderScale());
 		Screenshot.grab(mc.gameDirectory, s.name + ".png", mc.gameRenderer.mainRenderTarget(), 1,
 			msg -> RTCraftClient.LOG.info("Dev capture: {}", msg.getString()));
 		shot++;
@@ -84,6 +90,7 @@ final class DevCapture {
 		} else {
 			RtShadows.setEnabled(true);
 			RtShadows.setDebugMode(0);
+			dev.rtcraft.client.rt.RtConfig.setRenderScale(100);
 			RTCraftClient.LOG.info("Dev capture finished, closing the game");
 			mc.stop();
 		}
@@ -92,7 +99,9 @@ final class DevCapture {
 	private static void apply(Minecraft mc, Shot s) {
 		RtShadows.setEnabled(s.shadows);
 		RtShadows.setDebugMode(s.debug);
-		if ("#video".equals(s.command)) {
+		if (s.command != null && s.command.startsWith("#scale:")) {
+			dev.rtcraft.client.rt.RtConfig.setRenderScale(Integer.parseInt(s.command.substring(7)));
+		} else if ("#video".equals(s.command)) {
 			VideoSettingsScreen screen = new VideoSettingsScreen(null, mc, mc.options);
 			mc.setScreenAndShow(screen);
 			screen.mouseScrolled(screen.width / 2.0, screen.height / 2.0, 0.0, -1000.0); // scroll to the RTCraft section at the bottom

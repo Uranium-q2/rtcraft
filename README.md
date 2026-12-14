@@ -69,7 +69,10 @@ Known limitations of the current geometry:
 
 In game: **Options → Video Settings → RTCraft (ray tracing)** has four switches: **RT Graphics** (everything
 RTCraft draws), **RT Water**, **Cinematic Look** (bloom, richer colours, warm glow around the sun) and
-**Custom Sky** (colourful sky, round sun and moon, stars, soft clouds instead of the blocky ones). They are saved to `config/rtcraft.properties`.
+**Custom Sky** (colourful sky, round sun and moon, stars, soft clouds instead of the blocky ones), plus a
+**Render Scale** slider: the world is drawn at a lower resolution and sharpened up to the window size, the
+GUI stays sharp. On an RTX 5070 at 1920x1080 with all RT effects: 585 FPS at 100%, 944 FPS at 67%,
+1262 FPS at 50%. They are saved to `config/rtcraft.properties`.
 
 Advanced settings are JVM flags:
 

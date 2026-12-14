@@ -7,6 +7,8 @@
 	"options.rtcraft.cinematic.tooltip": "Bloom, richer colours and a warm glow around the sun.",
 	"options.rtcraft.sky": "Custom Sky",
 	"options.rtcraft.sky.tooltip": "Colourful sky, round sun and moon, stars and soft clouds.",
+	"options.rtcraft.renderScale": "Render Scale",
+	"options.rtcraft.renderScale.tooltip": "Draw the world at a lower resolution and sharpen it up to the window size: much more FPS. The GUI stays sharp. 100% = native.",
 	"options.rtcraft.water": "RT Water",
 	"options.rtcraft.water.tooltip": "Waves, ray traced reflections, Fresnel and sun glint on water."
 }

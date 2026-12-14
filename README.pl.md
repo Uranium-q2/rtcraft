@@ -69,7 +69,10 @@ Obecne ograniczenia geometrii:
 
 W grze: **Opcje → Ustawienia grafiki → RTCraft (ray tracing)** ma cztery przełączniki: **Grafika RT** (wszystko,
 co rysuje RTCraft), **Woda RT**, **Filmowy wygląd** (bloom, żywsze kolory, ciepła łuna wokół słońca) i
-**Własne niebo** (kolorowe niebo, okrągłe słońce i księżyc, gwiazdy, miękkie chmury zamiast kanciastych). Zapisują się w `config/rtcraft.properties`.
+**Własne niebo** (kolorowe niebo, okrągłe słońce i księżyc, gwiazdy, miękkie chmury zamiast kanciastych), oraz
+suwak **Skala renderowania**: świat rysuje się w niższej rozdzielczości i jest wyostrzany do rozmiaru okna,
+interfejs zostaje ostry. Na RTX 5070 w 1920x1080 ze wszystkimi efektami RT: 585 FPS przy 100%, 944 FPS przy 67%,
+1262 FPS przy 50%. Zapisują się w `config/rtcraft.properties`.
 
 Zaawansowane ustawienia to flagi JVM:
 

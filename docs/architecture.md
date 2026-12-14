@@ -131,6 +131,15 @@ in shadow. The effect fades out at the edge of the traced area.
 - **Cinematic look:** quarter-resolution bloom (bright pass, separable Gaussian), a warm glow around the sun on
   distant terrain, and a final grade (saturation, gentle S-curve).
 
+## Render scale
+
+`GameRendererMixin` swaps `GameRenderer.mainRenderTarget` for a smaller `MainTarget` around `renderLevel()`.
+Everything the level frame graph creates is sized from that target, so terrain, entities, translucency, the
+RT passes and the hand all run at the lower resolution. Afterwards `RtUpscale` scales the colour into the real
+main target (Catmull-Rom bicubic with 9 bilinear taps, then contrast-adaptive sharpening) and the GUI is drawn
+at full resolution. With post effects active (spectating a mob) the level is rendered natively. DLSS Super
+Resolution will replace the upscaler at the same spot.
+
 ## Settings
 
 `RtConfig` holds the player switches (`enabled`, `water`) and saves them to `config/rtcraft.properties`.

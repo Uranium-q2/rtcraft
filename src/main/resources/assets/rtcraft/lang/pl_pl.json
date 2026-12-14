@@ -7,6 +7,8 @@
 	"options.rtcraft.cinematic.tooltip": "Poświata (bloom), żywsze kolory i ciepła łuna wokół słońca.",
 	"options.rtcraft.sky": "Własne niebo",
 	"options.rtcraft.sky.tooltip": "Kolorowe niebo, okrągłe słońce i księżyc, gwiazdy i miękkie chmury.",
+	"options.rtcraft.renderScale": "Skala renderowania",
+	"options.rtcraft.renderScale.tooltip": "Rysuje świat w niższej rozdzielczości i wyostrza go do rozmiaru okna: dużo więcej FPS. Interfejs zostaje ostry. 100% = natywnie.",
 	"options.rtcraft.water": "Woda RT",
 	"options.rtcraft.water.tooltip": "Fale, odbicia liczone ray tracingiem, efekt Fresnela i odblask słońca na wodzie."
 }

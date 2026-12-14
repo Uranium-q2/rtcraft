@@ -133,6 +133,15 @@ dochodzi odblask słońca. Efekt wygasa przy granicy obszaru RT.
 - **Filmowy wygląd:** bloom w ćwiartce rozdzielczości (jasne miejsca + rozmycie Gaussa), ciepła łuna wokół
   słońca na dalekim terenie i końcowa korekta kolorów (nasycenie, łagodna krzywa S).
 
+## Skala renderowania
+
+`GameRendererMixin` na czas `renderLevel()` podmienia `GameRenderer.mainRenderTarget` na mniejszy `MainTarget`.
+Wszystko, co tworzy graf klatki świata, bierze rozmiar z tego celu, więc teren, moby, przezroczystość,
+przebiegi RT i ręka liczą się w niższej rozdzielczości. Potem `RtUpscale` skaluje kolor do prawdziwego
+głównego celu (bikubiczny Catmull-Rom na 9 próbkach + wyostrzanie zależne od kontrastu), a interfejs rysuje się
+w pełnej rozdzielczości. Gdy działają efekty post (podgląd z oczu moba), świat renderuje się natywnie. W tym
+samym miejscu zostanie wpięty DLSS Super Resolution.
+
 ## Ustawienia
 
 `RtConfig` przechowuje przełączniki gracza (`enabled`, `water`) i zapisuje je w `config/rtcraft.properties`.
