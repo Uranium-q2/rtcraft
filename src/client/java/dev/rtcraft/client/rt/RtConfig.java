@@ -11,12 +11,47 @@ import net.fabricmc.loader.api.FabricLoader;
 
 /** Player-facing switches, saved to config/rtcraft.properties. */
 public final class RtConfig {
+	/**
+	 * The one "Shaders" switch players see: each level turns a set of effects on and decides how many rays are
+	 * traced per pixel. OFF turns RTCraft's graphics off (vanilla look, DLSS and render scale still work).
+	 */
+	public enum Quality {
+		//     key       shadow ao gi shafts water  gi     cinematic
+		OFF("off",       2, 1, 0, 6,  false, false, false),
+		LOW("low",       2, 1, 0, 6,  true,  false, false),
+		MEDIUM("medium", 4, 2, 1, 10, true,  true,  true),
+		HIGH("high",     6, 3, 2, 16, true,  true,  true),
+		ULTRA("ultra",   10, 4, 4, 24, true, true,  true);
+
+		public final String key;
+		public final int shadowRays, aoRays, giRays, shaftSteps;
+		public final boolean water, gi, cinematic;
+
+		Quality(String key, int shadowRays, int aoRays, int giRays, int shaftSteps, boolean water, boolean gi, boolean cinematic) {
+			this.key = key;
+			this.shadowRays = shadowRays;
+			this.aoRays = aoRays;
+			this.giRays = giRays;
+			this.shaftSteps = shaftSteps;
+			this.water = water;
+			this.gi = gi;
+			this.cinematic = cinematic;
+		}
+
+		public static Quality byKey(String key) {
+			for (Quality q : values()) if (q.key.equals(key)) return q;
+			return HIGH;
+		}
+	}
+
 	private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("rtcraft.properties");
 
 	private static volatile boolean enabled = true;
 	private static volatile boolean water = true;
 	private static volatile boolean cinematic = true;
 	private static volatile boolean customSky = true;
+	private static volatile boolean gi = true;
+	private static volatile Quality quality = Quality.HIGH;
 	private static volatile int renderScale = 100;
 	private static volatile float sharpness = 0.6f;
 	private static volatile Dlss.Mode dlssMode = Dlss.Mode.PERFORMANCE;
@@ -34,6 +69,8 @@ public final class RtConfig {
 		water = Boolean.parseBoolean(p.getProperty("water", "true"));
 		cinematic = Boolean.parseBoolean(p.getProperty("cinematic", "true"));
 		customSky = Boolean.parseBoolean(p.getProperty("sky", "true"));
+		gi = Boolean.parseBoolean(p.getProperty("gi", "true"));
+		quality = Quality.byKey(p.getProperty("quality", Quality.HIGH.key));
 		dlssMode = Dlss.Mode.byKey(p.getProperty("dlss", Dlss.Mode.PERFORMANCE.key));
 		try {
 			renderScale = Math.clamp(Integer.parseInt(p.getProperty("renderScale", "100")), 33, 100);
@@ -70,6 +107,35 @@ public final class RtConfig {
 
 	public static void setCustomSky(boolean on) {
 		customSky = on;
+		save();
+	}
+
+	/** Ray tracing quality preset (rays per pixel for shadows, AO, GI and light shafts). */
+	public static Quality quality() {
+		return quality;
+	}
+
+	/** Sets the shader level and every switch it controls. */
+	public static void setQuality(Quality q) {
+		quality = q;
+		enabled = q != Quality.OFF;
+		cinematic = q.cinematic;
+		customSky = q != Quality.OFF;
+		gi = q.gi;
+		if (water != q.water) {
+			water = q.water;
+			RtPacks.setEnabled(RtPacks.CLEAR_WATER, q.water);
+		}
+		save();
+	}
+
+	/** Ray traced global illumination: one bounce of sunlight. */
+	public static boolean gi() {
+		return gi;
+	}
+
+	public static void setGi(boolean on) {
+		gi = on;
 		save();
 	}
 
@@ -115,6 +181,8 @@ public final class RtConfig {
 		p.setProperty("water", Boolean.toString(water));
 		p.setProperty("cinematic", Boolean.toString(cinematic));
 		p.setProperty("sky", Boolean.toString(customSky));
+		p.setProperty("gi", Boolean.toString(gi));
+		p.setProperty("quality", quality.key);
 		p.setProperty("renderScale", Integer.toString(renderScale));
 		p.setProperty("sharpness", Float.toString(sharpness));
 		p.setProperty("dlss", dlssMode.key);

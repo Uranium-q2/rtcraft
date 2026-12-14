@@ -46,6 +46,41 @@ final class DevCapture {
 		SHOTS.add(new Shot("rtcraft-i-room-rt", "fill 6 121 -55 6 124 -55 stone", true, 0));
 		SHOTS.add(new Shot("rtcraft-i-room-rt", "tp @p 10.5 122.2 -50.5 131 18", true, 0));
 		SHOTS.add(new Shot("rtcraft-i-room-vanilla", null, false, 0));
+		// global illumination: a sunlit red wall and white floor next to a roofed, shaded corner
+		SHOTS.add(new Shot("rtcraft-m-gi-on", "time set 6000", true, 0));
+		SHOTS.add(new Shot("rtcraft-m-gi-on", "fill 60 120 -40 76 120 -22 white_concrete", true, 0));
+		SHOTS.add(new Shot("rtcraft-m-gi-on", "fill 60 121 -22 76 128 -22 red_wool", true, 0));
+		SHOTS.add(new Shot("rtcraft-m-gi-on", "fill 60 126 -40 76 126 -31 stone", true, 0));
+		SHOTS.add(new Shot("rtcraft-m-gi-on", "fill 60 121 -40 60 125 -31 stone", true, 0));
+		SHOTS.add(new Shot("rtcraft-m-gi-on", "tp @p 74.5 122.5 -39.5 30 12", true, 0));
+		SHOTS.add(new Shot("rtcraft-m-gi-view", null, true, 6));
+		SHOTS.add(new Shot("rtcraft-m-gi-off", "#gi:false", true, 0));
+		SHOTS.add(new Shot("rtcraft-l-underwater", "#gi:true", true, 0));
+		// sun shafts: low sun behind the autumn forest
+		SHOTS.add(new Shot("rtcraft-o-shafts", "time set 11800", true, 0));
+		SHOTS.add(new Shot("rtcraft-o-shafts", "tp @p 11.5 80 -30.5 90 -6", true, 0));
+		SHOTS.add(new Shot("rtcraft-o-shafts-morning", "time set 300", true, 0));
+		SHOTS.add(new Shot("rtcraft-o-shafts-morning", "tp @p -20.5 80 -40.5 -90 -6", true, 0));
+		// coloured lights in a dark stone hall, torch in hand
+		String[] room = {"time set 18000", "fill 0 140 -84 16 146 -66 stone hollow", "setblock 2 141 -82 torch",
+			"setblock 8 141 -83 soul_lantern", "setblock 14 141 -82 copper_torch", "setblock 14 141 -74 redstone_torch",
+			"setblock 2 141 -74 sea_lantern", "setblock 8 141 -76 magma_block", "setblock 5 141 -83 amethyst_cluster",
+			"fill 8 140 -77 8 140 -75 stone", "item replace entity @p weapon.mainhand with torch",
+			"tp @p 8.5 141.2 -67.5 180 12"};
+		for (String c : room) SHOTS.add(new Shot("rtcraft-p-lights", c, true, 0));
+		SHOTS.add(new Shot("rtcraft-p-lights-nohand", "item replace entity @p weapon.mainhand with air", true, 0));
+		SHOTS.add(new Shot("rtcraft-p-lights-vanilla", null, false, 0));
+		// night outdoors: moonlight shadows should be faint
+		SHOTS.add(new Shot("rtcraft-r-night", "time set 18000", true, 0));
+		SHOTS.add(new Shot("rtcraft-r-night", "tp @p 11.5 93 -41.5 270 35", true, 0));
+		SHOTS.add(new Shot("rtcraft-r-night-vanilla", null, false, 0));
+		// the moon rising in the east (night time, moon about 22 degrees up)
+		SHOTS.add(new Shot("rtcraft-q-moon", "time set 13500", true, 0));
+		SHOTS.add(new Shot("rtcraft-q-moon", "tp @p 11.5 93 -41.5 -90 -20", true, 0));
+		SHOTS.add(new Shot("rtcraft-n-pack-warm", "time set 6000", true, 0));
+		SHOTS.add(new Shot("rtcraft-n-pack-warm", "#pack:rtcraft:shader_warm_film:true", true, 0));
+		SHOTS.add(new Shot("rtcraft-n-pack-warm", "tp @p 11.5 78 -30.5 0 14", true, 0));
+		SHOTS.add(new Shot("rtcraft-n-pack-off", "#pack:rtcraft:shader_warm_film:false", true, 0));
 		SHOTS.add(new Shot("rtcraft-l-underwater", "time set 5000", true, 0));
 		SHOTS.add(new Shot("rtcraft-l-underwater", "tp @p 40.5 129 -66.5 45 -4", true, 0));
 		SHOTS.add(new Shot("rtcraft-l-underwater-up", "tp @p 40.5 127 -66.5 45 -40", true, 0));
@@ -61,8 +96,40 @@ final class DevCapture {
 		SHOTS.add(new Shot("rtcraft-k-dlss-quality", "#dlss:quality", true, 0));
 		SHOTS.add(new Shot("rtcraft-k-dlss-performance", "#dlss:performance", true, 0));
 		SHOTS.add(new Shot("rtcraft-k-dlss-ultra", "#dlss:ultraPerformance", true, 0));
+		// stained glass: morning sun through red, yellow and blue windows into a roofed stone room
+		String[] glass = {"time set 2500", "fill 100 120 -62 112 127 -48 stone hollow",
+			"fill 112 122 -60 112 125 -58 red_stained_glass", "fill 112 122 -56 112 125 -54 yellow_stained_glass",
+			"fill 112 122 -52 112 125 -50 blue_stained_glass", "tp @p 102.5 122 -55.5 -90 28"};
+		for (String c : glass) SHOTS.add(new Shot("rtcraft-t-glass", c, true, 0));
+		SHOTS.add(new Shot("rtcraft-t-glass-vanilla", null, false, 0));
+		// LabPBR resource pack (run/resourcepacks/PrettyRealisticPBR.zip, if present)
+		SHOTS.add(new Shot("rtcraft-s-pbr-load", "#dlss:quality", true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-load", "#pack:file/PrettyRealisticPBR.zip:true", true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-load2", null, true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-load3", null, true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-day", "time set 6000", true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-day", "tp @p 11.5 93 -41.5 0 35", true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-room", "time set 18000", true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-room", "item replace entity @p weapon.mainhand with torch", true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-room", "tp @p 8.5 141.2 -67.5 180 12", true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-rain", "time set 6000", true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-rain", "weather rain", true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-rain", "tp @p 11.5 93 -41.5 0 35", true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-rain2", null, true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-off", "weather clear", true, 0));
+		SHOTS.add(new Shot("rtcraft-s-pbr-off", "#pack:file/PrettyRealisticPBR.zip:false", true, 0));
 		SHOTS.add(new Shot("rtcraft-g-settings", "#video", true, 0));
 		SHOTS.add(new Shot("rtcraft-z-end", null, true, 0)); // lets the settings screenshot finish writing
+		// quick runs: run/capture-only.txt lists shot name prefixes (one per line) to keep
+		java.nio.file.Path only = java.nio.file.Path.of("capture-only.txt");
+		if (java.nio.file.Files.isRegularFile(only)) {
+			try {
+				List<String> keep = java.nio.file.Files.readAllLines(only).stream().map(String::trim).filter(l -> !l.isEmpty()).toList();
+				SHOTS.removeIf(sh -> !sh.name.equals("rtcraft-z-end") && keep.stream().noneMatch(sh.name::startsWith));
+			} catch (java.io.IOException e) {
+				RTCraftClient.LOG.warn("Dev capture: cannot read {}", only, e);
+			}
+		}
 	}
 
 	private static final int WARMUP_TICKS = 300;
@@ -121,6 +188,12 @@ final class DevCapture {
 			dev.rtcraft.client.rt.RtConfig.setRenderScale(Integer.parseInt(s.command.substring(7)));
 		} else if (s.command != null && s.command.startsWith("#dlss:")) {
 			dev.rtcraft.client.rt.RtConfig.setDlssMode(dev.rtcraft.client.rt.Dlss.Mode.byKey(s.command.substring(6)));
+		} else if (s.command != null && s.command.startsWith("#pack:")) {
+			String arg = s.command.substring(6);
+			int i = arg.lastIndexOf(':');
+			dev.rtcraft.client.rt.RtPacks.setEnabled(arg.substring(0, i), Boolean.parseBoolean(arg.substring(i + 1)));
+		} else if (s.command != null && s.command.startsWith("#gi:")) {
+			dev.rtcraft.client.rt.RtConfig.setGi(Boolean.parseBoolean(s.command.substring(4)));
 		} else if ("#video".equals(s.command)) {
 			VideoSettingsScreen screen = new VideoSettingsScreen(null, mc, mc.options);
 			mc.setScreenAndShow(screen);

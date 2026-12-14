@@ -10,8 +10,11 @@ RT karty graficznej (`VK_KHR_acceleration_structure` + `VK_KHR_ray_query`) wewn�
 
 Działa tylko po stronie klienta. Na serwerach działa jak każdy inny mod graficzny.
 
-> **Stan:** wczesna faza. Cienie od słońca i księżyca liczone ray tracingiem są już widoczne w grze
-> (sprawdzone na RTX 5070). Plan prac jest niżej.
+> **Stan:** wczesna faza, ale to już pełny wbudowany shader: cienie, ambient occlusion i globalne
+> oświetlenie (jedno odbicie) liczone ray tracingiem, kolorowe światło pochodni, latarni i innych świecących
+> bloków (także tego trzymanego w ręce), ciemne jaskinie, promienie słońca, woda jak lustro, promienie i
+> kaustyki pod wodą, własne niebo z fazami księżyca, materiały LabPBR z resource packów, mokre powierzchnie
+> w deszczu, bloom i DLSS (sprawdzone na RTX 5070). Nie trzeba shader packa ani Iris. Plan prac jest niżej.
 
 ## Jak to działa
 
@@ -47,9 +50,16 @@ paczka poleceń, więc gra nigdy nie czeka na ray tracing.
 | 1 | Włączenie rozszerzeń RT na urządzeniu gry + test na starcie | zrobione (154 ms, RTX 5070) |
 | 2 | BLAS na sekcję z bloków świata + TLAS co tick | zrobione (2028 sekcji, 1,6 mln trójkątów, 102 MB, sonda zgodna 4/4) |
 | 3 | Cienie RT od słońca i księżyca z miękkim półcieniem, z liśćmi, jaskinie zostają z oświetleniem vanilla | zrobione |
-| 4 | Woda z RT (fale, odbicia, Fresnel, odblask słońca) + ambient occlusion z RT | woda zrobiona, AO w planach |
-| 5 | Globalne oświetlenie (jedno odbicie), akumulacja w czasie + odszumianie, liczenie w obniżonej rozdzielczości | w planach |
-| 6 | Integracja z Iris: udostępnienie TLAS i wyników RT shader packom (rozszerzenie Iris albo fork na LGPL) | w planach |
+| 4 | Wbudowany wygląd: woda z RT (fale, odbicia jak w lustrze, Fresnel, odblask słońca, głębia), ambient occlusion z RT, własne niebo, bloom, korekcja kolorów, kolorowe światło pochodni z cieniami RT | zrobione |
+| 5 | Globalne oświetlenie z jednym odbiciem: światło słońca odbite od pobliskich bloków, w ich kolorze | zrobione (2 promienie na piksel + odszumianie przestrzenne z poszanowaniem krawędzi) |
+| 6 | DLSS Super Resolution i skala renderowania | zrobione |
+| 7 | Shader packi RTCraft: paczki zasobów zmieniające wbudowany wygląd (wartości + haki GLSL), kompilowane przy przeładowaniu | zrobione |
+| 8 | Oświetlenie jak w renderach path tracing: własny kolor światła każdego bloku (pochodnia, dusza, miedź, redstone, ametyst, sculk, froglighty...), światło z przedmiotu w ręce z cieniami RT, ciemne jaskinie i wnętrza, wolumetryczne promienie słońca, słońce wpadające przez okna do wnętrz, kolorowe światło przez witraże, księżyc z fazami, słabe cienie od księżyca | zrobione |
+| 9 | Materiały LabPBR z resource packów: mapy normalnych, gładkość/metal, świecenie, odbicia nieba i odblaski od słońca, pochodni i światła w ręce; mokre, błyszczące powierzchnie w deszczu | zrobione (pełne bloki) |
+| 10 | Akumulacja w czasie dla GI i promieni pod wodą, moby i gracz w TLAS (żeby rzucały cienie RT i odbijały się w wodzie także poza ekranem), niepełne bloki (półbloki, schody, płoty, szkło), budowanie sekcji w osobnym wątku | w planach |
+
+RTCraft ma sam być shaderem, więc integracja z shader packami Iris nie jest planowana; zamiast tego ma własne
+shader packi (niżej). Gdy shader pack Iris jest włączony, przebiegi RTCraft się wyłączają.
 
 Obecne ograniczenia geometrii:
 
@@ -67,21 +77,29 @@ Obecne ograniczenia geometrii:
 
 ## Opcje
 
-W grze: **Opcje → Ustawienia grafiki → RTCraft (ray tracing)** ma cztery przełączniki: **Grafika RT** (wszystko,
-co rysuje RTCraft), **Woda RT**, **Filmowy wygląd** (bloom, żywsze kolory, ciepła łuna wokół słońca) i
-**Własne niebo** (kolorowe niebo, okrągłe słońce i księżyc, gwiazdy, miękkie chmury zamiast kanciastych), oraz
-suwak **Skala renderowania**: świat rysuje się w niższej rozdzielczości i jest wyostrzany do rozmiaru okna,
+W grze: **Opcje → Ustawienia grafiki → RTCraft (ray tracing)** ma jeden przycisk **Shadery**, który ustawia,
+jak zaawansowana jest grafika:
+
+| Shadery | Co dostajesz |
+|---|---|
+| Wył. | Wygląd wanilii (DLSS i Skala renderowania nadal działają) |
+| Niskie | Cienie RT od słońca i księżyca, ambient occlusion z RT, kolorowe światło pochodni, woda RT, własne niebo (kolorowe niebo, okrągłe słońce i księżyc, gwiazdy, miękkie chmury) |
+| Średnie | + globalne oświetlenie (światło słońca odbite od pobliskich bloków, w ich kolorze) i filmowy wygląd (bloom, żywsze kolory, ciepła łuna wokół słońca) |
+| Wysokie (domyślnie) | To samo, więcej promieni na piksel: gładsze cienie, AO, GI i światło pod wodą |
+| Ultra | Najwięcej promieni na piksel |
+
+Obok jest suwak **Skala renderowania**: świat rysuje się w niższej rozdzielczości i jest wyostrzany do rozmiaru okna,
 interfejs zostaje ostry. Na RTX 5070 w 1920x1080 ze wszystkimi efektami RT: 585 FPS przy 100%, 944 FPS przy 67%,
 1262 FPS przy 50%. Na kartach NVIDIA RTX jest też przycisk **DLSS** (Wył., Jakość, Zbalansowany, Wydajność,
 Ultra wyd.): DLSS Super Resolution rysuje świat w niższej rozdzielczości i odtwarza ostry, wygładzony obraz w pełnej
 rozdzielczości, który wygląda dużo lepiej niż sama Skala renderowania przy podobnej prędkości. Gdy DLSS jest
 włączone, rozmiar renderowania wynika z jego trybu, a suwak jest pomijany. **Czcionka** zamienia kwadratową
 pikselową czcionkę na gładką, wygładzaną: Fira Sans, Varela Round albo Lato (wszystkie na licencji SIL Open Font
-License 1.1), albo Wył. dla klasycznej. Z Wodą RT woda ma głębię (w kilka bloków przechodzi w zielony turkus),
+License 1.1), albo Wył. dla klasycznej. Z włączonymi shaderami woda ma głębię (w kilka bloków przechodzi w zielony turkus),
 lustrzane odbicia liczone promieniami i jasny odblask słońca; pod wodą obraz ciemnieje z głębokością, a słońce
 świeci przez fale smugami światła liczonymi ray tracingiem (noktowizja i moc przewodnika nadal rozjaśniają jak w
 wanilii). Wszystko zapisuje się w
-`config/rtcraft.properties`; Gładki tekst i czysta tekstura wody używana przez Wodę RT to wbudowane paczki zasobów,
+`config/rtcraft.properties`; Gładki tekst i czysta tekstura wody używana przez shadery to wbudowane paczki zasobów,
 więc widać je też (i można przełączać) w ekranie Paczek zasobów.
 
 Zaawansowane ustawienia to flagi JVM:
@@ -91,17 +109,40 @@ Zaawansowane ustawienia to flagi JVM:
 | `-Drtcraft.disable=true` | Nigdy nie włączaj ray tracingu |
 | `-Drtcraft.radius=8` | Zasięg RT wokół gracza, w chunkach |
 | `-Drtcraft.noShadows=true` | Wyłącza cienie |
-| `-Drtcraft.shadowRays=4` | Liczba promieni cienia na piksel (więcej = gładszy półcień) |
+| `-Drtcraft.shadowRays=6` | Liczba promieni cienia na piksel, nadpisuje Jakość RT (więcej = gładszy półcień) |
 | `-Drtcraft.shadowStrength=1.0` | Jak ciemne są cienie (0 = brak) |
 | `-Drtcraft.shadowSoftness=0.035` | Wielkość źródła światła (szerokość półcienia) |
 | `-Drtcraft.tint=1.0` | Ciepło-zimna korekta kolorów w świetle i w cieniu (0 = brak) |
 | `-Drtcraft.aoStrength=0.7` | Siła cieniowania kątów (AO) z RT (0 = wyłączone) |
-| `-Drtcraft.aoRays=3` | Liczba promieni AO na piksel |
+| `-Drtcraft.aoRays=3` | Liczba promieni AO na piksel, nadpisuje Jakość RT |
 | `-Drtcraft.bloom=0.45` | Siła poświaty (bloom) |
 | `-Drtcraft.lightShadows=1.0` | Siła cieni od pochodni i innych świecących bloków (0 = brak) |
-| `-Drtcraft.debug=0` | 1 = maska cieni, 2 = kierunki powierzchni, 3 = ekspozycja na niebo, 4 = wykrywanie wody, 5 = AO |
+| `-Drtcraft.giStrength=1.6` | Siła odbitego światła, gdy Globalne oświetlenie jest włączone |
+| `-Drtcraft.moonShadows=0.12` | Siła cieni od księżyca (słońce = 1) |
+| `-Drtcraft.handLight=true` | Pochodnia, latarnia lub inny świecący blok w dowolnej ręce oświetla otoczenie |
+| `-Drtcraft.pbr=true` | Czytanie map normalnych i specular LabPBR (`_n.png`, `_s.png`) z resource packów |
+| `-Drtcraft.pbrRes=128` | Największy rozmiar map PBR trzymanych na GPU (większe są zmniejszane) |
+| `-Drtcraft.wetness=true` | W deszczu powierzchnie pod gołym niebem dostają błyszczącą warstwę wody |
+| `-Drtcraft.debug=0` | 1 = maska cieni, 2 = kierunki powierzchni, 3 = ekspozycja na niebo, 4 = wykrywanie wody, 5 = AO, 6 = GI |
+
+### Resource packi PBR
+
+RTCraft czyta resource packi [LabPBR](https://shaderlabs.org/wiki/LabPBR_Material_Standard): obok tekstury bloku
+taki pack ma mapę normalnych (`stone_n.png`: wypukłości i szczeliny) i mapę materiału (`stone_s.png`: gładkość,
+metal, świecenie). Z takim packiem kamień i cegły nabierają głębi w świetle pochodni, gładkie i metalowe bloki odbijają
+niebo i mają odblaski, a świecące fragmenty świecą. Darmowe przykłady: Pretty Realistic PBR, Vanilla Mashup PBR,
+Vibrant PBR (Modrinth). RTCraft nie dołącza żadnych packów. Na razie mapy działają na pełnych blokach (tych samych,
+które są w geometrii RT).
 
 Flagi wpisuje się w launcherze: Instalacje → profil → Więcej opcji → Argumenty JVM.
+
+## RTCraft DLSS (osobny mod)
+
+[dlss-mod/](dlss-mod/) to mały samodzielny mod, który dodaje do zwykłego Minecrafta 26.4 (backend Vulkan) samo
+**DLSS Super Resolution**, bez ray tracingu: przycisk **DLSS** na dole Ustawień grafiki (Wył., Jakość, Zbalansowany,
+Wydajność, Ultra wyd.). Używa tego samego mostka natywnego i najnowszych modeli transformer z SDK DLSS. Gdy RTCraft
+jest zainstalowany, sam się wyłącza, bo RTCraft ma DLSS wbudowane. Budowanie: `gradlew -p dlss-mod build` (jar
+w `dlss-mod/build/libs`); `gradlew -p dlss-mod runDlssTest` uruchamia go w świecie testowym.
 
 ## Budowanie
 
@@ -116,11 +157,17 @@ native\dlss\build.cmd   # opcjonalnie, Windows: buduje most DLSS do build/native
 
 W logu szukaj linii `RTCraft`: wyniku testu na starcie i okresowych statystyk `RT world:` z wynikiem sondy.
 
-## Shader packi i Iris
+## Shader packi
 
-Iris ma licencję LGPL-3.0, więc RTCraft może go rozszerzyć albo dołączyć własny fork razem z kodem
-źródłowym. Shader packi nie są dołączane do moda: ich licencje zwykle zabraniają rozpowszechniania
-(na przykład SEUS), więc zostają w folderze `shaderpacks/` gracza.
+Wygląd RTCraft jest wbudowany, ale można go zmieniać **shader packami RTCraft**: zwykłymi paczkami zasobów z folderem
+`assets/rtcraft/shaderpack/`, które zmieniają wartości (nasycenie, kolor cieni, kolor wody, bloom, siłę GI...)
+i mogą podmienić kilka funkcji GLSL (końcową korekcję kolorów, niebo, oświetlone powierzchnie, wodę). Działają na
+ray tracingu RTCraft, więc każda paczka zachowuje cienie RT, GI, odbicia i DLSS. Przykład, **Shader RTCraft: Ciepły
+film**, jest na liście Paczek zasobów. Jak zrobić własną: [docs/shaderpacks.pl.md](docs/shaderpacks.pl.md).
+
+RTCraft nie potrzebuje Iris; shader packi Iris (format OptiFine) nie działają z potokiem RTCraft. Jeśli Iris jest zainstalowany i shader pack
+jest włączony, RTCraft wyłącza swoje przebiegi, żeby się nie gryzły. Shader packi nigdy nie są dołączane do moda:
+ich licencje zwykle zabraniają rozpowszechniania.
 
 ## Licencja
 

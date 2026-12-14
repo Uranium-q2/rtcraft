@@ -42,9 +42,10 @@ public final class WorldAccel implements AutoCloseable {
 	private static final int MAX_BUILDS_PER_TICK = 64;
 	private static final int PROBE_EVERY_TICKS = 100;
 
-	private record SectionAS(long blas, GpuAlloc.Buf storage, long address, int triangles) {}
+	/** mats: per-face PBR material words (see {@link #faceMaterials}), or null. */
+	private record SectionAS(long blas, GpuAlloc.Buf storage, long address, int triangles, GpuAlloc.Buf mats) {}
 
-	private record PendingBuild(long key, long blas, GpuAlloc.Buf storage, int triangles,
+	private record PendingBuild(long key, boolean glass, long blas, GpuAlloc.Buf storage, int triangles, GpuAlloc.Buf mats,
 		VkAccelerationStructureBuildGeometryInfoKHR.Buffer info, long scratchSize, int primitiveCount) {}
 
 	private final VkDevice dev;
@@ -54,6 +55,13 @@ public final class WorldAccel implements AutoCloseable {
 	private final RtProbe probe;
 
 	private final Long2ObjectOpenHashMap<SectionAS> sections = new Long2ObjectOpenHashMap<>();
+	/** Stained and tinted glass, one non-opaque BLAS per section (TLAS mask 0x02); mats hold the glass colours. */
+	private final Long2ObjectOpenHashMap<SectionAS> glassSections = new Long2ObjectOpenHashMap<>();
+	private final int[] snapGlass = new int[4096];
+	private boolean snapHasGlass;
+	private GpuAlloc.Buf matTable;
+	private int pbrGeneration = PbrMaterials.generation();
+	private final BlockState[] snapStates = new BlockState[4096];
 	private final LongOpenHashSet dirty = new LongOpenHashSet();
 	private final LongOpenHashSet pendingRemove = new LongOpenHashSet();
 	private ClientLevel level;
@@ -141,7 +149,7 @@ public final class WorldAccel implements AutoCloseable {
 		for (int i = 0; i < lvl.getSectionsCount(); i++) {
 			long key = SectionPos.asLong(cx, minSy + i, cz);
 			this.dirty.remove(key);
-			if (this.sections.containsKey(key)) this.pendingRemove.add(key);
+			if (this.sections.containsKey(key) || this.glassSections.containsKey(key)) this.pendingRemove.add(key);
 			removeLights(key);
 		}
 	}
@@ -178,6 +186,11 @@ public final class WorldAccel implements AutoCloseable {
 			finishBatch();
 		}
 		this.ticks++;
+		if (this.pbrGeneration != PbrMaterials.generation()) {
+			// resource packs changed: every section needs its face materials again
+			this.pbrGeneration = PbrMaterials.generation();
+			this.dirty.addAll(this.sections.keySet());
+		}
 
 		Vec3 eye = mc.player.getEyePosition();
 		int psx = Mth.floorDiv(eye.x), psy = Mth.floorDiv(eye.y), psz = Mth.floorDiv(eye.z);
@@ -186,7 +199,10 @@ public final class WorldAccel implements AutoCloseable {
 			this.needsScan = false;
 			scanLoadedChunks(psx, psz);
 		}
-		for (long key : this.pendingRemove) destroySection(this.sections.remove(key));
+		for (long key : this.pendingRemove) {
+			destroySection(this.sections.remove(key));
+			destroySection(this.glassSections.remove(key));
+		}
 		this.pendingRemove.clear();
 		if (this.ticks % 40 == 0) evictFar(psx, psz);
 
@@ -261,11 +277,24 @@ public final class WorldAccel implements AutoCloseable {
 			boolean[] occ = snapshot(key);
 			if (occ == null) removeLights(key);
 			SectionMesher.Mesh mesh = occ == null ? null : SectionMesher.mesh(occ);
+			SectionMesher.Mesh glass = occ == null || !this.snapHasGlass ? null : SectionMesher.meshGlass(this.snapGlass, occ);
+			if (glass == null || glass.triangleCount() == 0) {
+				destroySection(this.glassSections.remove(key));
+			} else {
+				int[] colours = new int[glass.faces().length];
+				for (int f = 0; f < colours.length; f++) {
+					int fp = glass.faces()[f]; // x | y << 4 | z << 8
+					colours[f] = this.snapGlass[((fp >> 4 & 15) * 16 + (fp >> 8 & 15)) * 16 + (fp & 15)];
+				}
+				PendingBuild gb = prepareBlas(stack, key, glass, colours, true);
+				scratchTotal += alignUp(gb.scratchSize, this.scratchAlign);
+				builds.add(gb);
+			}
 			if (mesh == null || mesh.triangleCount() == 0) {
 				destroySection(this.sections.remove(key));
 				continue;
 			}
-			PendingBuild pb = prepareBlas(stack, key, mesh);
+			PendingBuild pb = prepareBlas(stack, key, mesh, faceMaterials(key, mesh), false);
 			scratchTotal += alignUp(pb.scratchSize, this.scratchAlign);
 			builds.add(pb);
 		}
@@ -282,7 +311,7 @@ public final class WorldAccel implements AutoCloseable {
 
 			long address = vkGetAccelerationStructureDeviceAddressKHR(this.dev,
 				VkAccelerationStructureDeviceAddressInfoKHR.calloc(stack).sType$Default().accelerationStructure(pb.blas));
-			SectionAS old = this.sections.put(pb.key, new SectionAS(pb.blas, pb.storage, address, pb.triangles));
+			SectionAS old = (pb.glass ? this.glassSections : this.sections).put(pb.key, new SectionAS(pb.blas, pb.storage, address, pb.triangles, pb.mats));
 			destroySection(old);
 			this.totalTriangles += pb.triangles;
 		}
@@ -295,7 +324,13 @@ public final class WorldAccel implements AutoCloseable {
 		return true;
 	}
 
-	private PendingBuild prepareBlas(MemoryStack stack, long key, SectionMesher.Mesh mesh) {
+	private PendingBuild prepareBlas(MemoryStack stack, long key, SectionMesher.Mesh mesh, int[] mats, boolean glass) {
+		GpuAlloc.Buf mb = null;
+		if (mats != null) {
+			mb = this.alloc.create(mats.length * 4L, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuAlloc.Kind.UPLOAD, 16);
+			MemoryUtil.memIntBuffer(mb.mapped, mats.length).put(mats);
+			mb.flush();
+		}
 		GpuAlloc.Buf vb = this.alloc.create(mesh.vertices().length * 4L,
 			VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, GpuAlloc.Kind.UPLOAD, 16);
 		MemoryUtil.memFloatBuffer(vb.mapped, mesh.vertices().length).put(mesh.vertices());
@@ -308,7 +343,9 @@ public final class WorldAccel implements AutoCloseable {
 		this.transientBufs.add(ib);
 
 		VkAccelerationStructureGeometryKHR.Buffer geom = VkAccelerationStructureGeometryKHR.calloc(1, stack);
-		geom.sType$Default().geometryType(VK_GEOMETRY_TYPE_TRIANGLES_KHR).flags(VK_GEOMETRY_OPAQUE_BIT_KHR);
+		// glass is not opaque, so a ray query sees every glass face it crosses (each tints the light once)
+		geom.sType$Default().geometryType(VK_GEOMETRY_TYPE_TRIANGLES_KHR)
+			.flags(glass ? VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR : VK_GEOMETRY_OPAQUE_BIT_KHR);
 		VkAccelerationStructureGeometryTrianglesDataKHR tri = geom.geometry().triangles();
 		tri.sType$Default()
 			.vertexFormat(VK_FORMAT_R32G32B32_SFLOAT)
@@ -334,13 +371,13 @@ public final class WorldAccel implements AutoCloseable {
 			VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, GpuAlloc.Kind.DEVICE, 256);
 		long blas = createAs(stack, storage, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR);
 		info.dstAccelerationStructure(blas);
-		return new PendingBuild(key, blas, storage, prims, info, sizes.buildScratchSize(), prims);
+		return new PendingBuild(key, glass, blas, storage, prims, mb, info, sizes.buildScratchSize(), prims);
 	}
 
 	// ------------------------------------------------------------------ TLAS
 
 	private boolean buildTlas(MemoryStack stack, int psx, int psy, int psz, boolean blasChanged) {
-		int n = this.sections.size();
+		int n = this.sections.size() + this.glassSections.size();
 		if (n == 0) return false;
 		int ox = psx << 4, oy = psy << 4, oz = psz << 4;
 		boolean originMoved = ox != this.originX || oy != this.originY || oz != this.originZ;
@@ -357,8 +394,11 @@ public final class WorldAccel implements AutoCloseable {
 				VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, GpuAlloc.Kind.UPLOAD, 16);
 		}
 		long p = this.instBuf.mapped;
+		// instance i -> device address of its section's face materials (0 = none), read by the resolve shader
+		GpuAlloc.Buf table = this.alloc.create(Math.max(8L, n * 8L), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuAlloc.Kind.UPLOAD, 16);
 		int i = 0;
-		var it = this.sections.long2ObjectEntrySet().fastIterator();
+		for (int pass = 0; pass < 2; pass++) {
+		var it = (pass == 0 ? this.sections : this.glassSections).long2ObjectEntrySet().fastIterator();
 		while (it.hasNext()) {
 			var e = it.next();
 			long key = e.getLongKey();
@@ -371,14 +411,21 @@ public final class WorldAccel implements AutoCloseable {
 				0f, 1f, 0f, (SectionPos.y(key) << 4) - oy,
 				0f, 0f, 1f, (SectionPos.z(key) << 4) - oz};
 			for (int j = 0; j < 12; j++) MemoryUtil.memPutFloat(m + j * 4L, row[j]);
-			inst.instanceCustomIndex(0)
-				.mask(0xFF)
+			SectionAS sec = e.getValue();
+			MemoryUtil.memPutLong(table.mapped + i * 8L, sec.mats != null ? sec.mats.address : 0L);
+			inst.instanceCustomIndex(i)
+				.mask(pass == 0 ? 0x01 : 0x02) // 0x01 opaque blocks, 0x02 tinted glass
 				.instanceShaderBindingTableRecordOffset(0)
 				.flags(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR)
 				.accelerationStructureReference(e.getValue().address);
 			i++;
 		}
+		}
 		this.instBuf.flush();
+		table.flush();
+		GpuAlloc.Buf oldTable = this.matTable;
+		if (oldTable != null) RtContext.defer(oldTable::free);
+		this.matTable = table;
 		this.instanceCount = n;
 
 		VkAccelerationStructureGeometryKHR.Buffer geom = VkAccelerationStructureGeometryKHR.calloc(1, stack);
@@ -424,6 +471,18 @@ public final class WorldAccel implements AutoCloseable {
 	}
 
 	// ------------------------------------------------------------------ world data (client thread)
+
+	private final java.util.IdentityHashMap<net.minecraft.world.level.block.Block, Integer> glassCache = new java.util.IdentityHashMap<>();
+
+	/** Light-filtering colour of stained / tinted glass blocks as 0xRRGGBB | 1 << 24, or 0 for everything else. */
+	private int glassColour(BlockState bs) {
+		return this.glassCache.computeIfAbsent(bs.getBlock(), b -> {
+			String id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(b).getPath();
+			if (id.equals("tinted_glass")) return 0x1000000 | 0x2A2630;
+			if (!id.endsWith("stained_glass")) return 0;
+			return 0x1000000 | (b.defaultMapColor().col & 0xFFFFFF);
+		});
+	}
 
 	/** Blocks that go into the RT geometry: full opaque blocks plus leaves (so trees cast shadows). */
 	private static boolean occludes(BlockState state) {
@@ -526,13 +585,40 @@ public final class WorldAccel implements AutoCloseable {
 	private static final int MAX_LIGHTS_PER_SECTION = 48;
 	private static final int MAX_LIGHTS = 8192;
 	private static final float[][] LIGHT_COLOURS = {
-		{1.00f, 0.64f, 0.34f}, // torch, fire, campfire, lantern
-		{0.38f, 0.78f, 1.00f}, // soul fire
-		{1.00f, 0.25f, 0.18f}, // redstone
-		{0.80f, 0.90f, 1.00f}, // sea lantern, end rod, beacon
-		{1.00f, 0.46f, 0.16f}, // lava, magma
-		{1.00f, 0.85f, 0.55f}, // glowstone, shroomlight, froglight
+		{1.00f, 0.60f, 0.28f}, // 0 torch, fire, campfire, lantern
+		{0.30f, 0.74f, 1.00f}, // 1 soul fire, soul torch, soul lantern
+		{1.00f, 0.18f, 0.10f}, // 2 redstone torch, redstone ore
+		{0.75f, 0.90f, 1.00f}, // 3 sea lantern, end rod, beacon, conduit
+		{1.00f, 0.40f, 0.10f}, // 4 lava, magma
+		{1.00f, 0.82f, 0.50f}, // 5 glowstone, shroomlight, redstone lamp, ochre froglight
+		{0.42f, 1.00f, 0.52f}, // 6 copper torch and lantern (green flame)
+		{0.72f, 0.36f, 1.00f}, // 7 amethyst, crying obsidian, respawn anchor, portals
+		{0.32f, 0.95f, 0.85f}, // 8 sculk, glow lichen, sea pickle
+		{1.00f, 0.70f, 0.40f}, // 9 candles, jack o'lantern
+		{0.60f, 1.00f, 0.48f}, // 10 verdant froglight
+		{1.00f, 0.58f, 0.88f}, // 11 pearlescent froglight
 	};
+
+	/** RGB of the light a block gives off (warm torch light when nothing more specific fits). */
+	public static float[] lightColourOf(net.minecraft.world.level.block.Block b) {
+		return LIGHT_COLOURS[colourIndex(b)];
+	}
+
+	private static int colourIndex(net.minecraft.world.level.block.Block b) {
+		String id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(b).getPath();
+		if (id.contains("soul")) return 1;
+		if (id.contains("copper")) return 6;
+		if (id.contains("redstone_lamp")) return 5;
+		if (id.contains("redstone")) return 2;
+		if (id.contains("sea_lantern") || id.contains("end_rod") || id.contains("beacon") || id.contains("conduit")) return 3;
+		if (id.contains("lava") || id.contains("magma")) return 4;
+		if (id.contains("amethyst") || id.contains("crying") || id.contains("respawn_anchor") || id.contains("portal") || id.contains("end_gateway")) return 7;
+		if (id.contains("sculk") || id.contains("lichen") || id.contains("sea_pickle")) return 8;
+		if (id.contains("verdant")) return 10;
+		if (id.contains("pearlescent")) return 11;
+		if (id.contains("candle") || id.contains("jack_o")) return 9;
+		return id.contains("glowstone") || id.contains("shroomlight") || id.contains("froglight") || id.contains("lamp") ? 5 : 0;
+	}
 	private final Long2ObjectOpenHashMap<int[]> sectionLights = new Long2ObjectOpenHashMap<>();
 	private final java.util.IdentityHashMap<net.minecraft.world.level.block.Block, Integer> colourCache = new java.util.IdentityHashMap<>();
 	private boolean lightsDirty = true;
@@ -541,15 +627,7 @@ public final class WorldAccel implements AutoCloseable {
 	private int lightTotal;
 
 	private int lightColour(BlockState bs) {
-		return this.colourCache.computeIfAbsent(bs.getBlock(), b -> {
-			String id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(b).getPath();
-			if (id.contains("soul")) return 1;
-			if (id.contains("redstone")) return 2;
-			if (id.contains("sea_lantern") || id.contains("end_rod") || id.contains("beacon") || id.contains("conduit")) return 3;
-			if (id.contains("lava") || id.contains("magma")) return 4;
-			if (id.contains("glowstone") || id.contains("shroomlight") || id.contains("froglight") || id.contains("lamp")) return 5;
-			return 0;
-		});
+		return this.colourCache.computeIfAbsent(bs.getBlock(), WorldAccel::colourIndex);
 	}
 
 	private void setLights(long key, int[] lights) {
@@ -635,6 +713,11 @@ public final class WorldAccel implements AutoCloseable {
 		return (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
 	}
 
+	/** Per TLAS instance: device address (uint64) of the section's face material words, 0 for none. */
+	public GpuAlloc.Buf materialTable() {
+		return this.matTable;
+	}
+
 	/** Light grid + light list for the current origin, or null. */
 	public GpuAlloc.Buf lights() {
 		return this.lightsOriginY == this.originY && this.lightTotal > 0 ? this.lightsBuf : null;
@@ -686,10 +769,15 @@ public final class WorldAccel implements AutoCloseable {
 		int[] lights = new int[MAX_LIGHTS_PER_SECTION];
 		int lightCount = 0;
 		boolean[] occ = new boolean[SectionMesher.P * SectionMesher.P * SectionMesher.P];
+		boolean hasGlass = false;
 		for (int y = 0; y < 16; y++)
 			for (int z = 0; z < 16; z++)
 				for (int x = 0; x < 16; x++) {
 					BlockState bs = self.getBlockState(x, y, z);
+					this.snapStates[(y * 16 + z) * 16 + x] = bs;
+					int gc = glassColour(bs);
+					this.snapGlass[(y * 16 + z) * 16 + x] = gc;
+					hasGlass |= gc != 0;
 					occ[SectionMesher.idx(x + 1, y + 1, z + 1)] = occludes(bs);
 					int e = bs.getLightEmission();
 					if (e >= 7 && lightCount < MAX_LIGHTS_PER_SECTION) {
@@ -697,6 +785,7 @@ public final class WorldAccel implements AutoCloseable {
 					}
 				}
 		setLights(key, lightCount == 0 ? null : java.util.Arrays.copyOf(lights, lightCount));
+		this.snapHasGlass = hasGlass;
 
 		// one-voxel border from the 6 face neighbours
 		int[][] dirs = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
@@ -718,6 +807,92 @@ public final class WorldAccel implements AutoCloseable {
 			}
 		}
 		return occ;
+	}
+
+	// ------------------------------------------------------------------ PBR face materials
+
+	private static final net.minecraft.core.Direction[] FACE_DIRS = {
+		net.minecraft.core.Direction.WEST, net.minecraft.core.Direction.EAST, net.minecraft.core.Direction.DOWN,
+		net.minecraft.core.Direction.UP, net.minecraft.core.Direction.NORTH, net.minecraft.core.Direction.SOUTH};
+	private final net.minecraft.util.RandomSource modelRandom = net.minecraft.util.RandomSource.create();
+	private final List<net.minecraft.client.renderer.block.dispatch.BlockStateModelPart> modelParts = new ArrayList<>();
+
+	/**
+	 * One word per mesh face: bit 31 set when the face has LabPBR maps, bits 0..11 the texture array layer, bits 12..14
+	 * how the face's (s, t) maps to the texture's (u, v): bit 12 swaps s and t, bit 13 flips u, bit 14 flips v.
+	 * (s, t) are the in-block coordinates along the face plane: X faces (z, y), Y faces (x, z), Z faces (x, y).
+	 * The model is looked up with the same random seed as the chunk renderer, so random rotations match.
+	 */
+	private int[] faceMaterials(long key, SectionMesher.Mesh mesh) {
+		if (PbrMaterials.current().count() == 0) return null;
+		var models = Minecraft.getInstance().getModelManager().getBlockStateModelSet();
+		int[] out = new int[mesh.faces().length];
+		boolean any = false;
+		int bx = SectionPos.x(key) << 4, by = SectionPos.y(key) << 4, bz = SectionPos.z(key) << 4;
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		int lastVoxel = -1;
+		for (int i = 0; i < out.length; i++) {
+			int packed = mesh.faces()[i];
+			int voxel = packed & 0xFFF;
+			int f = packed >> 12 & 7;
+			int x = voxel & 15, y = voxel >> 4 & 15, z = voxel >> 8 & 15;
+			BlockState bs = this.snapStates[(y * 16 + z) * 16 + x];
+			if (voxel != lastVoxel) {
+				lastVoxel = voxel;
+				pos.set(bx + x, by + y, bz + z);
+				this.modelParts.clear();
+				this.modelRandom.setSeed(bs.getSeed(pos));
+				try {
+					models.get(bs).collectParts(this.modelRandom, this.modelParts);
+				} catch (RuntimeException e) {
+					this.modelParts.clear();
+				}
+			}
+			int m = 0;
+			for (var part : this.modelParts) {
+				for (var quad : part.getQuads(FACE_DIRS[f])) {
+					m = quadMaterial(quad, f);
+					if (m != 0) break;
+				}
+				if (m != 0) break;
+			}
+			out[i] = m;
+			any |= m != 0;
+		}
+		return any ? out : null;
+	}
+
+	private static int quadMaterial(net.minecraft.client.resources.model.geometry.BakedQuad quad, int f) {
+		var sprite = quad.materialInfo().sprite();
+		int layer = PbrMaterials.layerOf(sprite);
+		if (layer == 0) return 0;
+		float du = sprite.getU1() - sprite.getU0(), dv = sprite.getV1() - sprite.getV0();
+		if (du == 0f || dv == 0f) return 0;
+		float[] s = new float[4], t = new float[4], u = new float[4], v = new float[4];
+		float smin = 9, smax = -9, tmin = 9, tmax = -9;
+		for (int k = 0; k < 4; k++) {
+			org.joml.Vector3fc p = quad.position(k);
+			int axis = f >> 1;
+			s[k] = axis == 0 ? p.z() : p.x();
+			t[k] = axis == 1 ? p.z() : p.y();
+			long uv = quad.packedUV(k);
+			u[k] = (net.minecraft.client.model.geom.builders.UVPair.unpackU(uv) - sprite.getU0()) / du;
+			v[k] = (net.minecraft.client.model.geom.builders.UVPair.unpackV(uv) - sprite.getV0()) / dv;
+			smin = Math.min(smin, s[k]); smax = Math.max(smax, s[k]);
+			tmin = Math.min(tmin, t[k]); tmax = Math.max(tmax, t[k]);
+		}
+		if (smin > 0.01f || tmin > 0.01f || smax < 0.99f || tmax < 0.99f) return 0; // not a full face
+		for (int op = 0; op < 8; op++) {
+			boolean ok = true;
+			for (int k = 0; k < 4 && ok; k++) {
+				float a = (op & 1) != 0 ? t[k] : s[k], b = (op & 1) != 0 ? s[k] : t[k];
+				if ((op & 2) != 0) a = 1f - a;
+				if ((op & 4) != 0) b = 1f - b;
+				ok = Math.abs(a - u[k]) < 0.05f && Math.abs(b - v[k]) < 0.05f;
+			}
+			if (ok) return 0x80000000 | (layer - 1) | op << 12;
+		}
+		return 0;
 	}
 
 	/** Expected probe result: distance from the eye straight down to the top of the first occluding block. */
@@ -743,8 +918,12 @@ public final class WorldAccel implements AutoCloseable {
 		for (long key : this.sections.keySet()) {
 			if (Math.abs(SectionPos.x(key) - psx) > limit || Math.abs(SectionPos.z(key) - psz) > limit) far.add(key);
 		}
+		for (long key : this.glassSections.keySet()) {
+			if (!this.sections.containsKey(key) && (Math.abs(SectionPos.x(key) - psx) > limit || Math.abs(SectionPos.z(key) - psz) > limit)) far.add(key);
+		}
 		for (long key : far) {
 			destroySection(this.sections.remove(key));
+			destroySection(this.glassSections.remove(key));
 			removeLights(key);
 			this.dirty.add(key); // rebuild if the player comes back
 		}
@@ -757,6 +936,7 @@ public final class WorldAccel implements AutoCloseable {
 		RtContext.defer(() -> {
 			vkDestroyAccelerationStructureKHR(d, s.blas, null);
 			s.storage.free();
+			if (s.mats != null) s.mats.free();
 		});
 	}
 
@@ -771,6 +951,8 @@ public final class WorldAccel implements AutoCloseable {
 		waitIdle();
 		for (SectionAS s : this.sections.values()) destroySection(s);
 		this.sections.clear();
+		for (SectionAS s : this.glassSections.values()) destroySection(s);
+		this.glassSections.clear();
 		this.dirty.clear();
 		this.pendingRemove.clear();
 		this.columnTops.clear();
@@ -788,6 +970,7 @@ public final class WorldAccel implements AutoCloseable {
 		if (this.instBuf != null) this.instBuf.free();
 		if (this.heights != null) this.heights.free();
 		if (this.lightsBuf != null) this.lightsBuf.free();
+		if (this.matTable != null) this.matTable.free();
 		this.probe.close();
 		vkDestroyFence(this.dev, this.fence, null);
 		vkDestroyCommandPool(this.dev, this.cmdPool, null);

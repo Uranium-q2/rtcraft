@@ -9,7 +9,8 @@
 		"VideoSettingsScreenMixin",
 		"VulkanDeviceMixin",
 		"VulkanFeatureSetsMixin",
-		"WaterFogEnvironmentMixin"
+		"WaterFogEnvironmentMixin",
+		"WaterFluidMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

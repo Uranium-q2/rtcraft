@@ -124,12 +124,17 @@ public final class GpuAlloc implements AutoCloseable {
 	}
 
 	public Img createImage(int width, int height, int format, int usage) {
+		return createImage(width, height, 0, format, usage);
+	}
+
+	/** layers > 0: a 2D array image (and array view) with that many layers; 0: a plain 2D image. */
+	public Img createImage(int width, int height, int layers, int format, int usage) {
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			org.lwjgl.vulkan.VkImageCreateInfo ici = org.lwjgl.vulkan.VkImageCreateInfo.calloc(stack).sType$Default()
 				.imageType(VK_IMAGE_TYPE_2D)
 				.format(format)
 				.mipLevels(1)
-				.arrayLayers(1)
+				.arrayLayers(Math.max(layers, 1))
 				.samples(VK_SAMPLE_COUNT_1_BIT)
 				.tiling(VK_IMAGE_TILING_OPTIMAL)
 				.usage(usage)
@@ -142,12 +147,12 @@ public final class GpuAlloc implements AutoCloseable {
 			check(vmaCreateImage(this.allocator, ici, aci, pImage, pAlloc, null), "vmaCreateImage");
 			org.lwjgl.vulkan.VkImageViewCreateInfo vci = org.lwjgl.vulkan.VkImageViewCreateInfo.calloc(stack).sType$Default()
 				.image(pImage.get(0))
-				.viewType(VK_IMAGE_VIEW_TYPE_2D)
+				.viewType(layers > 0 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D)
 				.format(format);
-			vci.subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1);
+			vci.subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(Math.max(layers, 1));
 			LongBuffer pView = stack.mallocLong(1);
 			check(vkCreateImageView(this.device, vci, null, pView), "vkCreateImageView");
-			this.liveBytes += (long) width * height * 4;
+			this.liveBytes += (long) width * height * 4; // (statistics only)
 			return new Img(pImage.get(0), pAlloc.get(0), pView.get(0), width, height, format);
 		}
 	}

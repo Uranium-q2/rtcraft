@@ -17,7 +17,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Adds an "RTCraft" section with on/off switches at the bottom of Options → Video Settings. */
+/** Adds an "RTCraft" section at the bottom of Options → Video Settings: the Shaders level, DLSS, render scale and font. */
 @Mixin(VideoSettingsScreen.class)
 abstract class VideoSettingsScreenMixin extends OptionsSubScreen {
 	private VideoSettingsScreenMixin(Screen lastScreen, Options options, Component title) {
@@ -27,26 +27,13 @@ abstract class VideoSettingsScreenMixin extends OptionsSubScreen {
 	@Inject(method = "addOptions", at = @At("TAIL"))
 	private void rtcraft$addOptions(CallbackInfo ci) {
 		if (this.list == null) return;
-		OptionInstance<Boolean> enabled = OptionInstance.createBoolean(
-			"options.rtcraft.enabled",
-			OptionInstance.cachedConstantTooltip(Component.translatable("options.rtcraft.enabled.tooltip")),
-			RtConfig.enabled(),
-			v -> RtConfig.setEnabled(v));
-		OptionInstance<Boolean> water = OptionInstance.createBoolean(
-			"options.rtcraft.water",
-			OptionInstance.cachedConstantTooltip(Component.translatable("options.rtcraft.water.tooltip")),
-			RtConfig.water(),
-			v -> RtConfig.setWater(v));
-		OptionInstance<Boolean> cinematic = OptionInstance.createBoolean(
-			"options.rtcraft.cinematic",
-			OptionInstance.cachedConstantTooltip(Component.translatable("options.rtcraft.cinematic.tooltip")),
-			RtConfig.cinematic(),
-			v -> RtConfig.setCinematic(v));
-		OptionInstance<Boolean> customSky = OptionInstance.createBoolean(
-			"options.rtcraft.sky",
-			OptionInstance.cachedConstantTooltip(Component.translatable("options.rtcraft.sky.tooltip")),
-			RtConfig.customSky(),
-			v -> RtConfig.setCustomSky(v));
+		OptionInstance<RtConfig.Quality> quality = new OptionInstance<>(
+			"options.rtcraft.quality",
+			OptionInstance.cachedConstantTooltip(Component.translatable("options.rtcraft.quality.tooltip")),
+			(caption, value) -> Component.translatable("options.rtcraft.quality." + value.key),
+			new OptionInstance.Enum<>(List.of(RtConfig.Quality.values()), Codec.STRING.xmap(RtConfig.Quality::byKey, q -> q.key)),
+			RtConfig.enabled() ? RtConfig.quality() : RtConfig.Quality.OFF,
+			v -> RtConfig.setQuality(v));
 		OptionInstance<Integer> renderScale = new OptionInstance<>(
 			"options.rtcraft.renderScale",
 			OptionInstance.cachedConstantTooltip(Component.translatable("options.rtcraft.renderScale.tooltip")),
@@ -74,8 +61,8 @@ abstract class VideoSettingsScreenMixin extends OptionsSubScreen {
 			dlssReady ? RtConfig.dlssMode() : Dlss.Mode.OFF,
 			v -> RtConfig.setDlssMode(v));
 		this.list.addHeader(Component.translatable("options.rtcraft.header").withStyle(ChatFormatting.BOLD, ChatFormatting.UNDERLINE));
-		this.list.addSmall(enabled, water, cinematic, customSky);
-		this.list.addSmall(dlss, renderScale);
-		this.list.addSmall(smoothFont, null);
+		// one "Shaders" level instead of separate switches; DLSS, render scale and the font are not shaders
+		this.list.addSmall(quality, dlss);
+		this.list.addSmall(renderScale, smoothFont);
 	}
 }

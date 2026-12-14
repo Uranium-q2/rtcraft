@@ -1,0 +1,53 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+// RTCraft DLSS: NVIDIA DLSS Super Resolution for vanilla Minecraft (Vulkan backend), without ray tracing.
+// Build from the repo root:  gradlew -p dlss-mod build   (jar in dlss-mod/build/libs)
+// The DLSS bridge DLLs come from the main project's native build: native\dlss\build.cmd -> ../build/native.
+
+loom {
+	runs {
+		client {
+			runDir = "run"
+		}
+		// gradlew -p dlss-mod runDlssTest : joins the main project's test world (run/saves/rt-test) with only this mod
+		dlssTest {
+			inherit client
+			configName = "DLSS test world"
+			runDir = "../run"
+			programArgs "--quickPlaySingleplayer", "rt-test"
+		}
+	}
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+}
+
+processResources {
+	def version = project.version
+	inputs.property "version", version
+	filesMatching("fabric.mod.json") {
+		expand "version": version
+	}
+	from(rootProject.layout.projectDirectory.dir("../build/native")) {
+		include "rtcraft_dlss.dll", "nvngx_dlss.dll"
+		into "natives/windows-x64"
+	}
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
+
+jar {
+	from("../COPYING", "../COPYING.LESSER")
+}

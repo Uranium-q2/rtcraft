@@ -178,10 +178,41 @@ Gdy gracz wybierze tryb DLSS, NVIDIA DLSS Super Resolution zastępuje wbudowany 
 
 Gdy kamera jest w wodzie (`CameraRenderState.fogType`), Java znajduje powierzchnię nad nią i przekazuje ją razem z
 flagą noktowizji (noktowizja albo moc przewodnika pod wodą). RESOLVE przyciemnia każdy piksel według głębokości pod
-powierzchnią, wtapia widok w zielono-turkusową toń i robi 12 kroków wzdłuż promienia widzenia; z każdego kroku leci
+powierzchnią, wtapia widok w zielono-turkusową toń i robi 16 kroków wzdłuż promienia widzenia (start przesunięty szumem IGN, czyli równym ditheringiem zamiast
+losowych kropek); z każdego kroku leci
 ray query do słońca aż do powierzchni, a oświetlone kroki dodają światło modulowane ruchomym szumem w miejscu, gdzie
 promień słońca wychodzi z wody, co daje przesuwające się smugi światła. `WaterFogEnvironmentMixin` odsuwa daleko
-gęstą niebieską mgłę wanilii, gdy działa woda RT.
+gęstą niebieską mgłę wanilii, gdy działa woda RT, a `WaterFluidMixin` pomija drobne ciemne cząsteczki `underwater`
+z wanilii, które ta mgła dawniej zasłaniała.
+
+## Globalne oświetlenie
+
+TRACE wypuszcza z każdej ściany bloku 2 promienie z rozkładem kosinusowym (24 bloki). W punkcie trafienia kierunek
+ściany wynika z siatki (bloki są równoległe do osi, a początek TLAS leży na granicy bloku, więc trafienie leży na
+płaszczyźnie najbliższej liczbie całkowitej), promień cienia sprawdza, czy słońce dociera do tej ściany, a jej kolor
+jest brany z ekranu, gdy punkt trafienia jest tam widoczny (rzut odwrotnością `invViewProj` i porównanie z buforem
+głębi), a w przeciwnym razie przyjmowany jest neutralny kolor. Odbite światło trafia do `aoImg.gba`. RESOLVE filtruje
+je tymi samymi wagami z poszanowaniem krawędzi co AO, plus drugim, szerszym pierścieniem próbek (co 3 piksele),
+i dodaje `kolor × GI`, najmocniej tam, gdzie piksel nie dostaje bezpośredniego słońca. Wyłącznik: `RtConfig.gi`;
+siła: `-Drtcraft.giStrength` albo `giStrength` w shader packu. Widok diagnostyczny 6.
+
+## Shader packi RTCraft
+
+`RtShaderPack` rejestruje słuchacza przeładowania zasobów klienta. Przy każdym przeładowaniu czyta
+`assets/rtcraft/shaderpack/` z aktywnych paczek zasobów (wygrywa plik z najwyższej paczki): `settings.properties`
+i pliki haków `common.glsl`, `grade.glsl`, `sky.glsl`, `surface.glsl`, `water.glsl`. Gdy wynik się zmieni, rośnie
+licznik generacji; `RtShadows.render` to zauważa, kompiluje od nowa wszystkie sześć przebiegów (ok. 150–600 ms, raz),
+czeka na kartę i podmienia potoki. W źródle każdego przebiegu na końcu COMMON jest znacznik, zastępowany przez:
+
+1. `#define` z paczki (`saturation` → `RT_SATURATION`, `r, g, b` → `vec3`) oraz `RT_HAS_<HAK>` dla każdego pliku haka;
+2. `PACK_DEFAULTS`: wbudowane wartości w `#ifndef`;
+3. pliki GLSL paczki;
+4. `PACK_DEFAULT_HOOKS`: wbudowane funkcje haków w `#ifndef RT_HAS_<HAK>`.
+
+Jeśli paczka się nie kompiluje, `RtShaderPack.reject` zapisuje błąd w logu, pokazuje go na czacie, a kompilowany
+jest wbudowany wygląd. Kilka ustawień (`bloom`, `aoStrength`, `giStrength`) czyta Java i przekazuje w push
+constants. Format dla twórców paczek opisuje [shaderpacks.pl.md](shaderpacks.pl.md); `resourcepacks/shader_warm_film`
+to wbudowany przykład.
 
 ## Obejście JIT
 
@@ -191,10 +222,12 @@ jedną metodę; `-Drtcraft.noJitWorkaround=true` pomija obejście.
 
 ## Ustawienia
 
-`RtConfig` przechowuje przełączniki gracza (`enabled`, `water`) i zapisuje je w `config/rtcraft.properties`.
-`mixin/VideoSettingsScreenMixin.java` dodaje sekcję „RTCraft” z oboma przełącznikami na dole ekranu
-Ustawień grafiki.
+`RtConfig` przechowuje przełączniki gracza (`enabled`, `water`, `cinematic`, `sky`, `gi`, `renderScale`, `dlss`)
+i zapisuje je w `config/rtcraft.properties`. `mixin/VideoSettingsScreenMixin.java` dodaje sekcję „RTCraft” z nimi
+na dole ekranu Ustawień grafiki.
 
-## Dalej: AO (etap 4)
+## Dalej
 
-- Krótkie promienie AO z tych samych odtworzonych pozycji, sumowane przez kolejne klatki.
+- Akumulacja w czasie (historia z reprojekcją) dla GI, AO i smug pod wodą: mniej promieni przy tej samej gładkości.
+- Moby i gracz w TLAS, żeby rzucały cienie RT i odbijały się w wodzie także poza ekranem.
+- Niepełne bloki (półbloki, schody, płoty, szkło) w siatkach sekcji; budowanie sekcji w osobnym wątku.

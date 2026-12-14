@@ -1,0 +1,25 @@
+{
+	"schemaVersion": 1,
+	"id": "rtcraft_dlss",
+	"version": "${version}",
+	"name": "RTCraft DLSS",
+	"description": "NVIDIA DLSS Super Resolution for Minecraft's Vulkan backend: more FPS with a sharp, anti-aliased image. No ray tracing needed. Turns itself off when RTCraft is installed (RTCraft has DLSS built in).",
+	"authors": ["RTCraft"],
+	"license": "LGPL-3.0-or-later",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.rtcraft.dlss.DlssClient"]
+	},
+	"mixins": [
+		{
+			"config": "rtcraft_dlss.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

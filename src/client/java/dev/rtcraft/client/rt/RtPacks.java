@@ -52,6 +52,9 @@ public final class RtPacks {
 		}
 		ResourceLoader.registerBuiltinPack(Identifier.fromNamespaceAndPath("rtcraft", "clear_water"), "resourcepacks/clear_water", mod,
 			Component.translatable("pack.rtcraft.clear_water"), PackActivationType.DEFAULT_ENABLED);
+		// a sample RTCraft shader pack: off by default, also a template for making your own (docs/shaderpacks.md)
+		ResourceLoader.registerBuiltinPack(Identifier.fromNamespaceAndPath("rtcraft", "shader_warm_film"), "resourcepacks/shader_warm_film", mod,
+			Component.translatable("pack.rtcraft.shader_warm_film"), PackActivationType.NORMAL);
 	}
 
 	public static boolean isEnabled(String id) {

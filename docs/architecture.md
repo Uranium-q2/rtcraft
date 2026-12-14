@@ -175,10 +175,40 @@ NVIDIA DLSS Super Resolution replaces the built-in upscaler when the player pick
 
 When the camera is in water (`CameraRenderState.fogType`), Java finds the surface above it and passes it with a
 night vision flag (night vision, or conduit power under water). RESOLVE then darkens each pixel with its depth
-below the surface, fades the view into a green-teal haze, and marches 12 steps along the view ray; each step casts
+below the surface, fades the view into a green-teal haze, and marches 16 steps along the view ray (start offset by interleaved gradient noise, an even dither instead of white
+noise specks); each step casts
 a ray query towards the sun up to the surface, and lit steps add light modulated by a moving noise at the point
 where the sun ray leaves the water, which gives drifting light shafts. `WaterFogEnvironmentMixin` pushes vanilla's
-thick blue water fog far away while RT water is on.
+thick blue water fog far away while RT water is on, and `WaterFluidMixin` skips vanilla's tiny dark `underwater`
+particles, which that fog used to hide.
+
+## Global illumination
+
+TRACE shoots 2 cosine-distributed rays (24 blocks) from every block face. At a hit, the face normal comes from the
+grid (blocks are axis aligned and the TLAS origin is block aligned, so the hit lies on the plane closest to a whole
+number), a shadow ray checks whether the sun reaches that face, and its colour is read from the screen when the hit
+point is visible there (projected with the inverse of `invViewProj` and checked against the depth buffer), or a
+neutral albedo otherwise. The bounce goes into `aoImg.gba`. RESOLVE filters it with the same edge-aware weights as
+AO plus a second, wider ring of taps (stride 3), and adds `colour × GI`, strongest where the pixel gets no direct sun.
+Off switch: `RtConfig.gi`; strength: `-Drtcraft.giStrength` or a shader pack's `giStrength`. Debug view 6.
+
+## RTCraft shader packs
+
+`RtShaderPack` registers a client reload listener. On every resource reload it reads `assets/rtcraft/shaderpack/`
+from the active resource packs (top-most file wins): `settings.properties` and the hook files `common.glsl`,
+`grade.glsl`, `sky.glsl`, `surface.glsl`, `water.glsl`. When the result differs, a generation counter goes up;
+`RtShadows.render` notices, recompiles all six passes (about 150–600 ms, once), waits for the GPU and swaps the
+pipelines. Each pass's source has a marker at the end of COMMON, replaced by:
+
+1. the pack's `#define`s (`saturation` → `RT_SATURATION`, `r, g, b` → `vec3`) and `RT_HAS_<HOOK>` for each hook file;
+2. `PACK_DEFAULTS`: built-in values inside `#ifndef`;
+3. the pack's GLSL files;
+4. `PACK_DEFAULT_HOOKS`: built-in hook functions inside `#ifndef RT_HAS_<HOOK>`.
+
+If a pack does not compile, `RtShaderPack.reject` logs the error, shows it in chat and the built-in look is
+compiled instead. A few settings (`bloom`, `aoStrength`, `giStrength`) are read in Java and go through the push
+constants. The format for pack authors is in [shaderpacks.md](shaderpacks.md); `resourcepacks/shader_warm_film`
+is a built-in sample.
 
 ## JIT workaround
 
@@ -188,10 +218,12 @@ C2; set `-Drtcraft.noJitWorkaround=true` to skip it.
 
 ## Settings
 
-`RtConfig` holds the player switches (`enabled`, `water`) and saves them to `config/rtcraft.properties`.
-`mixin/VideoSettingsScreenMixin.java` adds an "RTCraft" section with both switches at the bottom of the
-Video Settings screen.
+`RtConfig` holds the player switches (`enabled`, `water`, `cinematic`, `sky`, `gi`, `renderScale`, `dlss`) and
+saves them to `config/rtcraft.properties`. `mixin/VideoSettingsScreenMixin.java` adds an "RTCraft" section with
+them at the bottom of the Video Settings screen.
 
-## Next: AO (stage 4)
+## Next
 
-- Short AO rays from the same reconstructed positions, accumulated over frames.
+- Temporal accumulation (reprojected history) for GI, AO and the light shafts: fewer rays for the same smoothness.
+- Entities and the player in the TLAS, so they cast RT shadows and appear in reflections off screen.
+- Partial blocks (slabs, stairs, fences, glass) in the section meshes; meshing on a worker thread.

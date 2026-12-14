@@ -107,6 +107,13 @@ EXPORT int rtdlss_create(void *cmd, int renderW, int renderH, int outW, int outH
 	p.Feature.InTargetHeight = (unsigned)outH;
 	p.Feature.InPerfQualityValue = (NVSDK_NGX_PerfQuality_Value)quality;
 	p.InFeatureCreateFlags = flags;
+	// always the newest transformer models of this DLSS build (310.x / DLSS 4.5): K for DLAA, Quality and
+	// Balanced, M for Performance, L for Ultra Performance; never the old CNN presets
+	NVSDK_NGX_Parameter_SetUI(g_params, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_DLSS_Hint_Render_Preset_K);
+	NVSDK_NGX_Parameter_SetUI(g_params, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, NVSDK_NGX_DLSS_Hint_Render_Preset_K);
+	NVSDK_NGX_Parameter_SetUI(g_params, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, NVSDK_NGX_DLSS_Hint_Render_Preset_K);
+	NVSDK_NGX_Parameter_SetUI(g_params, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance, NVSDK_NGX_DLSS_Hint_Render_Preset_M);
+	NVSDK_NGX_Parameter_SetUI(g_params, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance, NVSDK_NGX_DLSS_Hint_Render_Preset_L);
 	return code(NGX_VULKAN_CREATE_DLSS_EXT1(g_device, (VkCommandBuffer)cmd, 1, 1, &g_feature, g_params, &p));
 }
 
