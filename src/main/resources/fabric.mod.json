@@ -1,0 +1,26 @@
+{
+	"schemaVersion": 1,
+	"id": "rtcraft",
+	"version": "${version}",
+	"name": "RTCraft",
+	"description": "Experimental hardware ray tracing (Vulkan ray query) for Minecraft's Vulkan backend.",
+	"authors": ["RTCraft"],
+	"license": "LGPL-3.0-or-later",
+	"icon": "assets/rtcraft/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.rtcraft.client.RTCraftClient"]
+	},
+	"mixins": [
+		{
+			"config": "rtcraft.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
