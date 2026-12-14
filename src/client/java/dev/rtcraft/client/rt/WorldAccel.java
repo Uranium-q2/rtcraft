@@ -19,7 +19,9 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.phys.Vec3;
@@ -133,6 +135,7 @@ public final class WorldAccel implements AutoCloseable {
 	public void onChunkUnload(ClientLevel lvl, LevelChunk chunk) {
 		if (lvl != this.level) return;
 		int cx = chunk.getPos().x(), cz = chunk.getPos().z();
+		this.columnTops.remove(colKey(cx, cz));
 		int minSy = lvl.getMinSectionY();
 		for (int i = 0; i < lvl.getSectionsCount(); i++) {
 			long key = SectionPos.asLong(cx, minSy + i, cz);
@@ -189,9 +192,15 @@ public final class WorldAccel implements AutoCloseable {
 			check(vkResetCommandBuffer(this.cmd, 0), "vkResetCommandBuffer");
 			check(vkBeginCommandBuffer(this.cmd, VkCommandBufferBeginInfo.calloc(stack).sType$Default()
 				.flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)), "vkBeginCommandBuffer");
+			// earlier game frames on this queue may still trace against the TLAS we are about to rebuild
+			VkMemoryBarrier.Buffer before = VkMemoryBarrier.calloc(1, stack).sType$Default()
+				.srcAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
+				.dstAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+			vkCmdPipelineBarrier(this.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, before, null, null);
 
 			boolean built = buildDirtySections(stack, psx, psy, psz);
 			boolean tlasBuilt = buildTlas(stack, psx, psy, psz, built);
+			if (tlasBuilt) updateHeights();
 
 			if (tlasBuilt && this.ticks % PROBE_EVERY_TICKS == 0) {
 				this.probeExpected = cpuDistanceDown(eye);
@@ -245,6 +254,7 @@ public final class WorldAccel implements AutoCloseable {
 		for (int i = 0; i < candidates.size() && builds.size() < MAX_BUILDS_PER_TICK && System.nanoTime() < deadline; i++) {
 			long key = candidates.getLong(i);
 			this.dirty.remove(key);
+			invalidateColumn(key);
 			boolean[] occ = snapshot(key);
 			SectionMesher.Mesh mesh = occ == null ? null : SectionMesher.mesh(occ);
 			if (mesh == null || mesh.triangleCount() == 0) {
@@ -381,8 +391,13 @@ public final class WorldAccel implements AutoCloseable {
 		vkGetAccelerationStructureBuildSizesKHR(this.dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, info.get(0), stack.ints(n), sizes);
 
 		if (this.tlasBuf == null || this.tlasBuf.size < sizes.accelerationStructureSize()) {
-			if (this.tlas != 0) vkDestroyAccelerationStructureKHR(this.dev, this.tlas, null);
-			if (this.tlasBuf != null) this.tlasBuf.free();
+			long oldTlas = this.tlas;
+			GpuAlloc.Buf oldBuf = this.tlasBuf;
+			VkDevice d = this.dev;
+			RtContext.defer(() -> {
+				if (oldTlas != 0) vkDestroyAccelerationStructureKHR(d, oldTlas, null);
+				if (oldBuf != null) oldBuf.free();
+			});
 			this.tlasBuf = this.alloc.create(sizes.accelerationStructureSize() * 3 / 2 + 4096,
 				VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, GpuAlloc.Kind.DEVICE, 256);
 			this.tlas = createAs(stack, this.tlasBuf, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR);
@@ -406,8 +421,94 @@ public final class WorldAccel implements AutoCloseable {
 
 	// ------------------------------------------------------------------ world data (client thread)
 
+	/** Blocks that go into the RT geometry: full opaque blocks plus leaves (so trees cast shadows). */
 	private static boolean occludes(BlockState state) {
+		return !state.isAir() && (state.canOcclude() || state.getBlock() instanceof LeavesBlock);
+	}
+
+	/** Blocks that count as "roof" for the sky-exposure heightmap: leaves are ignored, so tree shade stays. */
+	private static boolean roof(BlockState state) {
 		return !state.isAir() && state.canOcclude();
+	}
+
+	// ------------------------------------------------------------------ sky heightmap
+
+	/** Per chunk column: world Y of the first air block above the highest roof block, 256 entries (z*16+x). */
+	private final Long2ObjectOpenHashMap<int[]> columnTops = new Long2ObjectOpenHashMap<>();
+	private GpuAlloc.Buf heights;
+	private int heightsOriginY;
+
+	private int[] columnTops(int cx, int cz) {
+		long key = colKey(cx, cz);
+		int[] tops = this.columnTops.get(key);
+		if (tops != null) return tops;
+		LevelChunk chunk = getChunk(cx, cz);
+		if (chunk == null) return null;
+		tops = new int[256];
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		int minY = this.level.getMinY();
+		for (int z = 0; z < 16; z++) {
+			for (int x = 0; x < 16; x++) {
+				int y = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING, x, z);
+				while (y >= minY && !roof(chunk.getBlockState(pos.set(x, y, z)))) y--;
+				tops[z * 16 + x] = y + 1;
+			}
+		}
+		this.columnTops.put(key, tops);
+		return tops;
+	}
+
+	/** Rebuilds the heightmap buffer around the current TLAS origin (relative Y). Old buffers are freed after in-flight frames. */
+	private void updateHeights() {
+		int n = (2 * RADIUS_CHUNKS + 1) * 16;
+		GpuAlloc.Buf buf = this.alloc.create((long) n * n * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuAlloc.Kind.UPLOAD, 16);
+		int psx = this.originX >> 4, psz = this.originZ >> 4;
+		int open = Integer.MIN_VALUE / 2; // unknown column: treat as open sky
+		for (int dz = -RADIUS_CHUNKS; dz <= RADIUS_CHUNKS; dz++) {
+			for (int dx = -RADIUS_CHUNKS; dx <= RADIUS_CHUNKS; dx++) {
+				int[] tops = columnTops(psx + dx, psz + dz);
+				int bx = (dx + RADIUS_CHUNKS) * 16, bz = (dz + RADIUS_CHUNKS) * 16;
+				for (int z = 0; z < 16; z++) {
+					long row = buf.mapped + ((long) (bz + z) * n + bx) * 4;
+					for (int x = 0; x < 16; x++) {
+						MemoryUtil.memPutInt(row + x * 4L, tops == null ? open : tops[z * 16 + x] - this.originY);
+					}
+				}
+			}
+		}
+		buf.flush();
+		GpuAlloc.Buf old = this.heights;
+		if (old != null) RtContext.defer(old::free);
+		this.heights = buf;
+		this.heightsOriginY = this.originY;
+	}
+
+	private static long colKey(int cx, int cz) {
+		return ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+	}
+
+	private void invalidateColumn(long sectionKey) {
+		this.columnTops.remove(colKey(SectionPos.x(sectionKey), SectionPos.z(sectionKey)));
+	}
+
+	// ------------------------------------------------------------------ frame access (client thread)
+
+	/** Current TLAS handle, or 0 before the first build. */
+	public long tlas() {
+		return this.tlas;
+	}
+
+	public int originX() { return this.originX; }
+	public int originY() { return this.originY; }
+	public int originZ() { return this.originZ; }
+
+	/** Sky-exposure heightmap ((2R+1)*16 squared ints, Y relative to the TLAS origin), or null. */
+	public GpuAlloc.Buf heights() {
+		return this.heightsOriginY == this.originY ? this.heights : null;
+	}
+
+	public static int radiusBlocks() {
+		return RADIUS_CHUNKS * 16;
 	}
 
 	private LevelChunk getChunk(int cx, int cz) {
@@ -492,9 +593,12 @@ public final class WorldAccel implements AutoCloseable {
 
 	private void destroySection(SectionAS s) {
 		if (s == null) return;
-		vkDestroyAccelerationStructureKHR(this.dev, s.blas, null);
-		s.storage.free();
 		this.totalTriangles -= s.triangles;
+		VkDevice d = this.dev;
+		RtContext.defer(() -> {
+			vkDestroyAccelerationStructureKHR(d, s.blas, null);
+			s.storage.free();
+		});
 	}
 
 	private void waitIdle() {
@@ -510,6 +614,7 @@ public final class WorldAccel implements AutoCloseable {
 		this.sections.clear();
 		this.dirty.clear();
 		this.pendingRemove.clear();
+		this.columnTops.clear();
 		this.instanceCount = 0;
 		this.totalTriangles = 0;
 	}
@@ -520,6 +625,7 @@ public final class WorldAccel implements AutoCloseable {
 		if (this.tlas != 0) vkDestroyAccelerationStructureKHR(this.dev, this.tlas, null);
 		if (this.tlasBuf != null) this.tlasBuf.free();
 		if (this.instBuf != null) this.instBuf.free();
+		if (this.heights != null) this.heights.free();
 		this.probe.close();
 		vkDestroyFence(this.dev, this.fence, null);
 		vkDestroyCommandPool(this.dev, this.cmdPool, null);

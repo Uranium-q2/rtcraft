@@ -28,6 +28,13 @@ loom {
 			configName = "RT test world"
 			programArgs "--quickPlaySingleplayer", "rt-test"
 		}
+		// ./gradlew runRtCapture : same, but takes screenshots of every RT debug view and quits
+		rtCapture {
+			inherit client
+			configName = "RT capture"
+			programArgs "--quickPlaySingleplayer", "rt-test"
+			vmArgs "-Drtcraft.devCapture=true"
+		}
 	}
 }
 

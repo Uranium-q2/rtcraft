@@ -10,8 +10,8 @@ enables the Vulkan ray query extensions on the game's own `VkDevice` and uses th
 
 Client-side only. Works on servers like any other rendering mod.
 
-> **Status:** early development. The ray tracing pipeline runs and is verified on an RTX 5070,
-> but nothing is drawn on screen yet. See the roadmap below.
+> **Status:** early development. Ray traced sun and moon shadows are visible in game (verified on an
+> RTX 5070). See the roadmap below.
 
 ## How it works
 
@@ -27,7 +27,12 @@ Client-side only. Works on servers like any other rendering mod.
    float precision far from the world origin. Block changes rebuild only the affected sections.
    Geometry comes from the world itself, not from the renderer, so it works the same with vanilla
    rendering and with Sodium.
-4. **Probe.** A debug compute shader traces a ray straight down from the player's eye every 5 seconds
+4. **Shadows.** Right after the level is drawn, a compute pass reconstructs each pixel's world position
+   from the depth buffer, estimates its normal and traces a few rays inside the sun's disc against the TLAS.
+   Shadowed surfaces get darker and cooler, lit ones slightly warmer. Pixels under a roof (caves, houses)
+   are left to vanilla lighting, so torch-lit areas are never darkened by the sun. At night the moon casts
+   faint shadows. With an Iris shader pack active, the pass is skipped.
+5. **Probe.** A debug compute shader traces a ray straight down from the player's eye every 5 seconds
    and compares the GPU hit distance with a CPU reference (logged as `MATCH` / `MISMATCH`).
 
 GPU memory is managed with RTCraft's own VMA allocator (buffer device address enabled), separate from
@@ -41,15 +46,15 @@ is never blocked waiting for RT work.
 | 0 | Reverse-engineer the `renderpearl` Vulkan backend (device creation, queues, buffers, render passes) | done |
 | 1 | Enable ray query extensions on the game's device + RT self-test | done (154 ms, RTX 5070) |
 | 2 | Per-section BLAS from world blocks + TLAS every tick | done (2028 sections, 1.6 M triangles, 102 MB, probe 4/4 match) |
-| 3 | Ray traced sun shadows: full-screen pass that reconstructs world positions from depth and traces towards the sun | planned |
+| 3 | Ray traced sun and moon shadows with soft penumbrae, leaves included, caves left to vanilla light | done |
 | 4 | RT ambient occlusion + water reflections | planned |
 | 5 | One-bounce GI, temporal accumulation + denoising, reduced-resolution tracing | planned |
 | 6 | Iris integration: expose the TLAS / RT results to shader packs (extend Iris or LGPL fork) | planned |
 
 Known limitations of the current geometry:
 
-- Only full occluding blocks are included. Leaves, fences, slabs, stairs and other partial blocks
-  do not cast RT shadows yet.
+- Full opaque blocks and leaves are included. Fences, slabs, stairs, glass and other partial blocks
+  do not cast RT shadows yet; entities receive shadows but do not cast them.
 - Section meshing runs on the client thread with a 3 ms per-tick budget; it should move to a worker.
 - RT radius is 8 chunks (`-Drtcraft.radius=<chunks>`).
 
@@ -66,6 +71,12 @@ Known limitations of the current geometry:
 |---|---|
 | `-Drtcraft.disable=true` | Never enable ray tracing |
 | `-Drtcraft.radius=8` | RT radius around the player, in chunks |
+| `-Drtcraft.noShadows=true` | Turn the shadow pass off |
+| `-Drtcraft.shadowRays=4` | Shadow rays per pixel (more = smoother penumbrae) |
+| `-Drtcraft.shadowStrength=1.0` | How dark shadows are (0 = off) |
+| `-Drtcraft.shadowSoftness=0.035` | Size of the light source (penumbra width) |
+| `-Drtcraft.tint=1.0` | Warm/cool colour grading of lit and shadowed areas (0 = none) |
+| `-Drtcraft.debug=0` | 1 = shadow mask, 2 = normals, 3 = sky exposure |
 
 ## Building
 
@@ -74,6 +85,7 @@ Requires JDK 25.
 ```sh
 ./gradlew build          # jar in build/libs/
 ./gradlew runRtTest      # dev client that joins run/saves/rt-test directly
+./gradlew runRtCapture   # same, saves before/after and debug screenshots to run/screenshots, then quits
 ```
 
 Watch the log for `RTCraft` lines: the self-test result and the periodic `RT world:` stats with the

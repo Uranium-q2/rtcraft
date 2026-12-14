@@ -1,0 +1,85 @@
+package dev.rtcraft.client;
+
+import dev.rtcraft.client.rt.RtShadows;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.server.IntegratedServer;
+
+/**
+ * Development helper (-Drtcraft.devCapture=true): once in a world, sets a morning sun, waits for the RT
+ * geometry to build, then saves before/after screenshots in four directions plus every debug view to
+ * run/screenshots/rtcraft-*.png, and quits.
+ */
+final class DevCapture {
+	static final boolean ON = Boolean.getBoolean("rtcraft.devCapture");
+
+	private record Shot(String name, String command, boolean shadows, int debug) {}
+
+	private static final List<Shot> SHOTS = new ArrayList<>();
+
+	static {
+		String[] dirs = {"a", "b", "c", "d"};
+		for (int i = 0; i < dirs.length; i++) {
+			String turn = "execute as @p at @s run tp @s ~ ~ ~ " + (i == 0 ? "~" : "~90") + " 25";
+			SHOTS.add(new Shot("rtcraft-" + dirs[i] + "-rt", turn, true, 0));
+			SHOTS.add(new Shot("rtcraft-" + dirs[i] + "-vanilla", null, false, 0));
+		}
+		SHOTS.add(new Shot("rtcraft-d-mask", null, true, 1));
+		SHOTS.add(new Shot("rtcraft-d-normals", null, true, 2));
+		SHOTS.add(new Shot("rtcraft-d-sky", null, true, 3));
+		SHOTS.add(new Shot("rtcraft-d-noon", "time set 6000", true, 0));
+	}
+
+	private static final int WARMUP_TICKS = 300;
+	private static final int SETTLE_TICKS = 15;
+
+	private static int ticksInWorld;
+	private static int shot = -1;
+	private static int wait;
+
+	static void tick(Minecraft mc) {
+		if (mc.level == null || mc.player == null) return;
+		ticksInWorld++;
+		if (ticksInWorld == 5) command(mc, "time set 1800");
+		if (ticksInWorld < WARMUP_TICKS) return;
+
+		if (shot == -1) {
+			shot = 0;
+			apply(mc, SHOTS.get(0));
+			return;
+		}
+		if (shot >= SHOTS.size()) return;
+		if (--wait > 0) return;
+
+		Shot s = SHOTS.get(shot);
+		Screenshot.grab(mc.gameDirectory, s.name + ".png", mc.gameRenderer.mainRenderTarget(), 1,
+			msg -> RTCraftClient.LOG.info("Dev capture: {}", msg.getString()));
+		shot++;
+		if (shot < SHOTS.size()) {
+			apply(mc, SHOTS.get(shot));
+		} else {
+			RtShadows.setEnabled(true);
+			RtShadows.setDebugMode(0);
+			RTCraftClient.LOG.info("Dev capture finished, closing the game");
+			mc.stop();
+		}
+	}
+
+	private static void apply(Minecraft mc, Shot s) {
+		RtShadows.setEnabled(s.shadows);
+		RtShadows.setDebugMode(s.debug);
+		command(mc, s.command);
+		wait = SETTLE_TICKS;
+	}
+
+	private static void command(Minecraft mc, String cmd) {
+		if (cmd == null) return;
+		IntegratedServer server = mc.getSingleplayerServer();
+		if (server == null) return;
+		server.execute(() -> server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), cmd));
+	}
+
+	private DevCapture() {}
+}

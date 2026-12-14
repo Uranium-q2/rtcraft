@@ -21,6 +21,10 @@ All code is client-side, in `src/client/java/dev/rtcraft/client/`.
 | `rt/GpuAlloc.java` | VMA allocator with buffer device address; `DEVICE` / `UPLOAD` / `READBACK` buffers. |
 | `rt/VkMem.java` | Raw Vulkan buffer helper (used by the self-test) and `check()` for `VkResult`. |
 | `rt/ShaderCompiler.java` | GLSL → SPIR-V 1.4 with the shaderc library bundled with Minecraft. |
+| `rt/RtShadows.java` | Ray traced sun/moon shadow pass on the main render target. |
+| `mixin/LevelRendererMixin.java` | Runs the shadow pass after the level frame graph. |
+| `mixin/GameRendererMixin.java` | Captures the level projection matrix. |
+| `DevCapture.java` | `runRtCapture` helper: before/after and debug screenshots. |
 
 ## Hooking into the renderpearl backend
 
@@ -74,15 +78,32 @@ the `VkDeviceCreateInfo`, so `vkDevice.getCapabilities()` reflects the extension
   session; the game keeps running.
 - `./gradlew runRtTest` joins `run/saves/rt-test` directly. Put any world there to test with it.
 
-## Next: ray traced shadows (stage 3)
+## Ray traced shadows (stage 3)
 
-The plan for the first visible effect:
+`LevelRendererMixin` runs `RtShadows.render()` right after `LevelRenderer.render` executes its frame graph,
+so the main target holds the finished level (sky, terrain, entities, translucents) but not yet the hand or
+the GUI. `GameRendererMixin` captures the exact level projection, including view bobbing.
 
-1. Find where the level pass ends in the renderpearl frame (main colour + depth targets as
-   `VulkanGpuTexture`) and get their `VkImage` / `VkImageView` handles.
-2. After the opaque level geometry, run a compute pass: reconstruct the world position of each pixel
-   from depth and the inverse view-projection matrix, trace one ray towards the sun against the TLAS,
-   and darken the colour where it is occluded.
-3. Keep the TLAS alive for the frame (double-buffer it, since the tick rebuild and frame rendering
-   run at different rates).
-4. Add an option to turn the effect off and to trace at half resolution.
+1. **Inputs.** The main target's colour (RGBA8) and depth (D32, reversed Z: 0 is far) are `VulkanGpuTexture`s
+   that renderpearl keeps in `VK_IMAGE_LAYOUT_GENERAL`. They are created with sampled + copy usage but not
+   storage, so the pass reads them through samplers and writes into its own storage image.
+2. **Command stream.** The pass records a transient command buffer from the game's `VulkanCommandEncoder`
+   and hands it over with `execute()`, so it runs in order inside the game's own frame submission. Global
+   memory barriers before and after keep it ordered with the game's work and with the tick's TLAS build.
+3. **Shader.** For each pixel: world position from depth and the inverse view-projection, normal from the
+   neighbouring depths (snapped to the block axes when close), then `shadowRays` rays inside a cone around
+   the light direction (sun, or moon at night, as in `SkyRenderer`). Back faces trace too, so solid blocks
+   shadow their own far side while grass and entities, which are not in the TLAS, stay lit.
+4. **Sky exposure.** `WorldAccel` keeps a heightmap of the highest roof block per column (leaves ignored).
+   Pixels more than a few blocks below it get no sun shadow: vanilla sky light already darkens them and
+   torch light must not be shadowed by the sun.
+5. **Output.** Shadowed colour is multiplied by a cool tint, lit colour by a slight warm tint, then the
+   storage image is copied back into the main colour target.
+6. **Lifetime.** Descriptor sets, replaced images, removed BLASes and old TLAS buffers are destroyed through
+   the encoder's `queueForDestroy`, i.e. only after every frame that could still use them has finished.
+
+## Next: AO and reflections (stage 4)
+
+- Short AO rays from the same reconstructed positions, accumulated over frames.
+- Reflections on water: detect water pixels (the game's water mask), trace a reflection ray and shade the
+  hit from a per-section block colour table.

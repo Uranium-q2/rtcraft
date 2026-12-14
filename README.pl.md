@@ -10,8 +10,8 @@ RT karty graficznej (`VK_KHR_acceleration_structure` + `VK_KHR_ray_query`) wewn�
 
 Działa tylko po stronie klienta. Na serwerach działa jak każdy inny mod graficzny.
 
-> **Stan:** wczesna faza. Ray tracing działa i jest sprawdzony na RTX 5070, ale na ekranie jeszcze
-> niczego nie rysuje. Plan prac jest niżej.
+> **Stan:** wczesna faza. Cienie od słońca i księżyca liczone ray tracingiem są już widoczne w grze
+> (sprawdzone na RTX 5070). Plan prac jest niżej.
 
 ## Jak to działa
 
@@ -26,7 +26,13 @@ Działa tylko po stronie klienta. Na serwerach działa jak każdy inny mod grafi
    przebudowywany co tick, względem sekcji gracza, więc zachowuje pełną precyzję także daleko od środka
    świata. Zmiana bloku przebudowuje tylko jego sekcję. Geometria pochodzi z samego świata, a nie
    z renderera, więc działa tak samo z grafiką vanilla i z Sodium.
-4. **Sonda.** Co 5 sekund shader testowy wypuszcza promień z oczu gracza prosto w dół i porównuje
+4. **Cienie.** Zaraz po narysowaniu świata shader obliczeniowy odtwarza z bufora głębi pozycję każdego
+   piksela w świecie, wylicza kierunek jego powierzchni i wypuszcza kilka promieni w obrębie tarczy słońca.
+   Powierzchnie w cieniu stają się ciemniejsze i chłodniejsze, oświetlone lekko cieplejsze. Piksele pod
+   dachem (jaskinie, domy) zostają z oświetleniem vanilla, więc słońce nigdy nie przyciemnia miejsc
+   oświetlonych pochodniami. W nocy księżyc rzuca słabe cienie. Przy włączonym shader packu Iris przebieg
+   jest pomijany.
+5. **Sonda.** Co 5 sekund shader testowy wypuszcza promień z oczu gracza prosto w dół i porównuje
    odległość z karty z wynikiem liczonym na procesorze (w logu `MATCH` / `MISMATCH`).
 
 Pamięcią karty zarządza własny alokator VMA moda (z adresami buforów w pamięci GPU), oddzielny od
@@ -40,15 +46,15 @@ paczka poleceń, więc gra nigdy nie czeka na ray tracing.
 | 0 | Rozpoznanie backendu Vulkan `renderpearl` (tworzenie urządzenia, kolejki, bufory, przebiegi renderowania) | zrobione |
 | 1 | Włączenie rozszerzeń RT na urządzeniu gry + test na starcie | zrobione (154 ms, RTX 5070) |
 | 2 | BLAS na sekcję z bloków świata + TLAS co tick | zrobione (2028 sekcji, 1,6 mln trójkątów, 102 MB, sonda zgodna 4/4) |
-| 3 | Cienie od słońca liczone RT: przebieg pełnoekranowy, który z bufora głębi odtwarza pozycje w świecie i strzela promieniami w stronę słońca | w planach |
+| 3 | Cienie RT od słońca i księżyca z miękkim półcieniem, z liśćmi, jaskinie zostają z oświetleniem vanilla | zrobione |
 | 4 | Ambient occlusion z RT + odbicia na wodzie | w planach |
 | 5 | Globalne oświetlenie (jedno odbicie), akumulacja w czasie + odszumianie, liczenie w obniżonej rozdzielczości | w planach |
 | 6 | Integracja z Iris: udostępnienie TLAS i wyników RT shader packom (rozszerzenie Iris albo fork na LGPL) | w planach |
 
 Obecne ograniczenia geometrii:
 
-- Uwzględniane są tylko pełne bloki zasłaniające. Liście, płoty, półbloki, schody i inne niepełne bloki
-  jeszcze nie rzucają cieni RT.
+- Uwzględniane są pełne nieprzezroczyste bloki i liście. Płoty, półbloki, schody, szkło i inne niepełne
+  bloki jeszcze nie rzucają cieni RT; moby dostają cień, ale same go nie rzucają.
 - Zamiana sekcji na trójkąty działa na wątku klienta z limitem 3 ms na tick. Powinna trafić do osobnego wątku.
 - Zasięg RT to 8 chunków (`-Drtcraft.radius=<chunki>`).
 
@@ -65,6 +71,12 @@ Obecne ograniczenia geometrii:
 |---|---|
 | `-Drtcraft.disable=true` | Nigdy nie włączaj ray tracingu |
 | `-Drtcraft.radius=8` | Zasięg RT wokół gracza, w chunkach |
+| `-Drtcraft.noShadows=true` | Wyłącza cienie |
+| `-Drtcraft.shadowRays=4` | Liczba promieni cienia na piksel (więcej = gładszy półcień) |
+| `-Drtcraft.shadowStrength=1.0` | Jak ciemne są cienie (0 = brak) |
+| `-Drtcraft.shadowSoftness=0.035` | Wielkość źródła światła (szerokość półcienia) |
+| `-Drtcraft.tint=1.0` | Ciepło-zimna korekta kolorów w świetle i w cieniu (0 = brak) |
+| `-Drtcraft.debug=0` | 1 = maska cieni, 2 = kierunki powierzchni, 3 = ekspozycja na niebo |
 
 Flagi wpisuje się w launcherze: Instalacje → profil → Więcej opcji → Argumenty JVM.
 
@@ -75,6 +87,7 @@ Wymaga JDK 25.
 ```sh
 ./gradlew build          # plik .jar w build/libs/
 ./gradlew runRtTest      # gra deweloperska, która od razu wchodzi do run/saves/rt-test
+./gradlew runRtCapture   # to samo, zapisuje zrzuty z RT, bez RT i diagnostyczne do run/screenshots i wychodzi
 ```
 
 W logu szukaj linii `RTCraft`: wyniku testu na starcie i okresowych statystyk `RT world:` z wynikiem sondy.
