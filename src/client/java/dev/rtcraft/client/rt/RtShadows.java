@@ -853,7 +853,7 @@ public final class RtShadows implements AutoCloseable {
 				vec3 hp = P + Rd * t;
 				vec4 clip = inverse(pc.invViewProj) * vec4(hp, 1.0);
 				// off-screen hit: a dim version of the sky it hides (at night a black patch would read as a shadow)
-				vec3 fallback = mix(skyReflection(Rd) * 0.6, mix(vec3(0.10, 0.12, 0.09), pc.sky.rgb * 0.35, 0.5), dayLevel());
+				vec3 fallback = mix(skyReflection(Rd) * 0.55, mix(vec3(0.10, 0.12, 0.09), pc.sky.rgb * 0.35, 0.5), 0.3 * dayLevel());
 				refl = fallback;
 				if (clip.w > 0.0) {
 					vec3 ndc = clip.xyz / clip.w;
@@ -1008,7 +1008,9 @@ public final class RtShadows implements AutoCloseable {
 			}
 			float sunDirectAll = k * (1.0 - shadow) * clamp(ndl * 1.5, 0.0, 1.0);
 			result *= mix(vec3(1.0), gs.rgb, sunDirectAll);
-			float inSun = gs.a * clamp(ndl * 1.5, 0.0, 1.0);
+			// only where the game's light left the surface dark (a lit overhang or shore is bright already),
+			// and never under water (the water pass shades the bottom itself)
+			float inSun = water ? 0.0 : gs.a * clamp(ndl * 1.5, 0.0, 1.0) * clamp(1.0 - dot(col.rgb, LUMA) * 2.2, 0.0, 1.0);
 			if (debug == 0 && inSun > 0.0) result += col.rgb * sunColor() * gs.rgb * inSun * RT_INDOOR_SUN;
 			// bounced sunlight: strongest where direct sun is missing, tinted by what it bounced off
 			float direct = k * (1.0 - shadow) * clamp(ndl * 1.5, 0.0, 1.0); // how much sun this pixel gets itself
