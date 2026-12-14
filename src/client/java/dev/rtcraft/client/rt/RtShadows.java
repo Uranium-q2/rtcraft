@@ -139,6 +139,26 @@ public final class RtShadows implements AutoCloseable {
 			n.xy += vec2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
 			return normalize(n);
 		}
+		// How enclosed a point is (0 = open sky, 1 = cave / closed room), from the column heights: the column
+		// above it and 8 around it (3 blocks away). An overhang, a tree or a shore cliff covers only some of
+		// them, so the sun is still traced there and its shadow falls at the sun's angle, not straight down.
+		float enclosure(vec3 hp) {
+			if (pc.info.w == 0) return 0.0;
+			int R = int(pc.params.y);
+			int N = R * 2 + 16;
+			float covered = 0.0, n = 0.0;
+			for (int i = 0; i < 9; i++) {
+				vec2 o = i == 0 ? vec2(0.0) : vec2(cos(float(i) * 0.785398), sin(float(i) * 0.785398)) * 3.0;
+				ivec2 hc = ivec2(floor(hp.xz + o)) + R;
+				if (any(lessThan(hc, ivec2(0))) || any(greaterThanEqual(hc, ivec2(N)))) continue;
+				float above = float(hm.top[hc.y * N + hc.x]) - hp.y;
+				// a roof far up (floating build, high canopy) still lets sky light in from the sides
+				covered += smoothstep(1.5, 6.0, above) * (1.0 - smoothstep(16.0, 32.0, above)) * (i == 0 ? 2.0 : 1.0);
+				n += i == 0 ? 2.0 : 1.0;
+			}
+			return n > 0.0 ? smoothstep(0.35, 0.9, covered / n) : 0.0;
+		}
+
 		//@@RTCRAFT_PACK@@
 		""";
 
@@ -174,7 +194,7 @@ public final class RtShadows implements AutoCloseable {
 		#define RT_SUN_SHAFTS 1.0
 		#endif
 		#ifndef RT_INDOOR_SUN
-		#define RT_INDOOR_SUN 1.3
+		#define RT_INDOOR_SUN 1.8
 		#endif
 		#ifndef RT_CAVE_DARKNESS
 		#define RT_CAVE_DARKNESS 0.55
@@ -251,12 +271,7 @@ public final class RtShadows implements AutoCloseable {
 			float sky = 1.0;
 			if (pc.info.w != 0) {
 				int N = int(R) * 2 + 16;
-				vec3 hp = rel + n * 0.5; // sample the air column in front of walls and tree trunks
-				ivec2 hc = ivec2(floor(hp.xz)) + int(R);
-				if (all(greaterThanEqual(hc, ivec2(0))) && all(lessThan(hc, ivec2(N)))) {
-					float top = float(hm.top[hc.y * N + hc.x]);
-					sky = 1.0 - smoothstep(1.5, 6.0, top - hp.y);
-				}
+				sky = 1.0 - enclosure(rel + n * 0.5); // the air in front of walls and tree trunks
 			}
 			float k = pc.params.x * fade * sky;
 
@@ -838,7 +853,7 @@ public final class RtShadows implements AutoCloseable {
 			// absorption: clear near the shore, deep water fades to a dark green-teal (not a saturated blue)
 			float day = clamp(dot(pc.sky.rgb, vec3(0.3, 0.5, 0.2)) * 1.3, 0.06, 1.0);
 			// in-scattering: sunlit water is a milky green-teal of its own, not just a filter over the bottom
-			float sunlit = (1.0 - shadow * k) * pc.params.x;
+			float sunlit = (1.0 - 0.6 * shadow * k) * pc.params.x;
 			vec3 deep = RT_WATER_DEEP * day + RT_WATER_SUNLIT * sunlit;
 			// strong, Minecraft-scaled absorption: 1 block is clearly tinted, 3+ blocks fade to the water's own colour
 			vec3 trans = exp(-RT_WATER_ABSORPTION * (depthV + 0.9));
@@ -868,7 +883,8 @@ public final class RtShadows implements AutoCloseable {
 				refl = mix(refl, skyReflection(Rd), smoothstep(60.0, 160.0, t)); // distant hits fade into the sky
 			}
 			// water in a shadow (tree, cliff) is darker: less light scattered back out of it
-			base *= mix(1.0, 0.6, shadow * k);
+			// (the bottom colour is already shadowed, so only a little more here)
+			base *= mix(1.0, 0.85, shadow * k);
 			// at night the absorption model alone turns all water black; lean on the game's own moonlit water
 			// colour then, which also matches the water beyond the traced radius (no dark edge)
 			base = mix(base, shadedBottom, 0.65 * (1.0 - dayLevel()));
@@ -878,7 +894,8 @@ public final class RtShadows implements AutoCloseable {
 			float edge = 1.0 - smoothstep(R - 24.0, R - 2.0, max(h.x, h.y)); // fade out at the edge of the traced area
 			// sun glint on the waves, blocked where the water is in shadow
 			float RdL = max(dot(Rd, pc.light.xyz), 0.0);
-			float sun = pow(RdL, 350.0) * 40.0 + pow(RdL, 28.0) * 1.4 + pow(RdL, 6.0) * 0.12;
+			// a tight, sparkly glint (looking down at a high sun used to show a big white blob)
+			float sun = pow(RdL, 700.0) * 30.0 + pow(RdL, 90.0) * 0.6 + pow(RdL, 12.0) * 0.03;
 			c += sun * pc.params.x * (1.0 - shadow) * sunColor();
 			return mix(shadedBottom, c, edge);
 		}
@@ -1048,18 +1065,7 @@ public final class RtShadows implements AutoCloseable {
 				}
 				if (debug == 0) {
 					// caves and roofed rooms: without sky access and away from lights they sink into real darkness
-					float cave = 0.0;
-					if (pc.info.w != 0) {
-						int R = int(pc.params.y);
-						int N = R * 2 + 16;
-						vec3 hp = rel + n0 * 0.5;
-						ivec2 hc = ivec2(floor(hp.xz)) + R;
-						if (all(greaterThanEqual(hc, ivec2(0))) && all(lessThan(hc, ivec2(N)))) {
-							float above = float(hm.top[hc.y * N + hc.x]) - hp.y;
-							// a high overhang (floating build, tree canopy far up) still lets sky light in from the sides
-							cave = smoothstep(1.5, 6.0, above) * (1.0 - smoothstep(16.0, 32.0, above));
-						}
-					}
+					float cave = water ? 0.0 : enclosure(rel + n0 * 0.5);
 					float litHere = bw * (1.0 - tShade);
 					// at night the outside is dark as well: roofed places then only differ a little
 					float dayF = pc.extra2.x * smoothstep(0.0, 0.2, pc.light.y);

@@ -118,6 +118,10 @@ final class DevCapture {
 		SHOTS.add(new Shot("rtcraft-s-pbr-rain2", null, true, 0));
 		SHOTS.add(new Shot("rtcraft-s-pbr-off", "weather clear", true, 0));
 		SHOTS.add(new Shot("rtcraft-s-pbr-off", "#pack:file/PrettyRealisticPBR.zip:false", true, 0));
+		// remove the test builds again, so they do not hang over the test world (and shade it) when it is played
+		String[] clean = {"fill 19 111 -71 45 134 -45 air", "fill 60 120 -40 76 128 -22 air", "fill 0 120 -60 12 126 -48 air",
+			"fill 0 140 -84 16 146 -66 air", "fill 100 120 -62 112 127 -48 air"};
+		for (String c : clean) SHOTS.add(new Shot("rtcraft-z-clean", c, true, 0));
 		SHOTS.add(new Shot("rtcraft-g-settings", "#video", true, 0));
 		SHOTS.add(new Shot("rtcraft-z-end", null, true, 0)); // lets the settings screenshot finish writing
 		// quick runs: run/capture-only.txt lists shot name prefixes (one per line) to keep
@@ -125,7 +129,7 @@ final class DevCapture {
 		if (java.nio.file.Files.isRegularFile(only)) {
 			try {
 				List<String> keep = java.nio.file.Files.readAllLines(only).stream().map(String::trim).filter(l -> !l.isEmpty()).toList();
-				SHOTS.removeIf(sh -> !sh.name.equals("rtcraft-z-end") && keep.stream().noneMatch(sh.name::startsWith));
+				SHOTS.removeIf(sh -> !sh.name.equals("rtcraft-z-end") && !sh.name.equals("rtcraft-z-clean") && keep.stream().noneMatch(sh.name::startsWith));
 			} catch (java.io.IOException e) {
 				RTCraftClient.LOG.warn("Dev capture: cannot read {}", only, e);
 			}

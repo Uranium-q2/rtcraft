@@ -58,7 +58,7 @@ giStrength = 2.0
 | `caustics` | `1.0` | Siła kaustyk pod wodą (0 = brak) |
 | `caveDarkness` | `0.55` | O ile ciemniejsze są jaskinie i pomieszczenia pod dachem z dala od światła (0 = jak w vanilli) |
 | `blockLight` | `1.0` | Siła kolorowej poświaty od pochodni, latarni i światła trzymanego w ręce |
-| `indoorSun` | `1.3` | Jasność słońca wpadającego przez okna i otwory (0 = wyłączone) |
+| `indoorSun` | `1.8` | Jasność słońca wpadającego przez okna i otwory (0 = wyłączone) |
 | `bloom` | `0.45` | Siła poświaty |
 | `aoStrength` | `0.7` | Siła ambient occlusion z RT |
 | `giStrength` | `1.6` | Siła odbitego światła (gdy Globalne oświetlenie jest włączone) |

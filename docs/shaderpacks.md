@@ -58,7 +58,7 @@ giStrength = 2.0
 | `caustics` | `1.0` | Strength of the water caustics (0 = none) |
 | `caveDarkness` | `0.55` | How much darker caves and roofed rooms get away from light sources (0 = vanilla) |
 | `blockLight` | `1.0` | Strength of the coloured glow from torches, lanterns and the light held in hand |
-| `indoorSun` | `1.3` | Brightness of sunlight that comes in through windows and openings (0 = off) |
+| `indoorSun` | `1.8` | Brightness of sunlight that comes in through windows and openings (0 = off) |
 | `bloom` | `0.45` | Bloom strength |
 | `aoStrength` | `0.7` | Ray traced ambient occlusion strength |
 | `giStrength` | `1.6` | Bounced light strength (when Global Illumination is on) |
