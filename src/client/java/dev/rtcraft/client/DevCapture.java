@@ -34,7 +34,11 @@ final class DevCapture {
 		SHOTS.add(new Shot("rtcraft-d-mask", null, true, 1));
 		SHOTS.add(new Shot("rtcraft-d-normals", null, true, 2));
 		SHOTS.add(new Shot("rtcraft-d-sky", null, true, 3));
+		SHOTS.add(new Shot("rtcraft-d-ao", null, true, 5));
 		SHOTS.add(new Shot("rtcraft-d-noon", "time set 6000", true, 0));
+		SHOTS.add(new Shot("rtcraft-h-sky-noon", "tp @p 11.5 93 -41.5 90 -25", true, 0));
+		SHOTS.add(new Shot("rtcraft-h-sky-sunset", "time set 12200", true, 0));
+		SHOTS.add(new Shot("rtcraft-h-sky-night", "time set 18000", true, 0));
 		SHOTS.add(new Shot("rtcraft-g-settings", "#video", true, 0));
 	}
 

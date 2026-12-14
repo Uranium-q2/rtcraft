@@ -114,6 +114,19 @@ colour of the hit from the screen when it is visible, else from a dim fallback t
 colour. The reflection is mixed in with Schlick Fresnel, and a sun glint is added where the surface is not
 in shadow. The effect fades out at the edge of the traced area.
 
+## Look (stage 4)
+
+- **AO:** the trace pass also shoots short cosine-distributed rays (2.5 blocks) from block faces; the result is
+  blurred with the shadows and darkens corners and overhangs.
+- **Glassy water:** the bottom is gathered from a small disc around the wave-shifted point (removes the stripes
+  of the vanilla water texture), part of the vanilla blue layer is undone, then depth-based absorption,
+  Fresnel reflections and sun glint are applied.
+- **Custom sky:** sky pixels are replaced by a procedural sky (gradient with sunrise/sunset colours, round sun
+  and moon, twinkling stars, fbm clouds on a plane at Y 270). Vanilla clouds are switched off through
+  `LevelRenderer.shouldRenderClouds`, and far terrain is blended into the new horizon.
+- **Cinematic look:** quarter-resolution bloom (bright pass, separable Gaussian), a warm glow around the sun on
+  distant terrain, and a final grade (saturation, gentle S-curve).
+
 ## Settings
 
 `RtConfig` holds the player switches (`enabled`, `water`) and saves them to `config/rtcraft.properties`.

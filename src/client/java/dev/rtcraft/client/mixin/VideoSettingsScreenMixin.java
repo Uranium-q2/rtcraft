@@ -33,7 +33,17 @@ abstract class VideoSettingsScreenMixin extends OptionsSubScreen {
 			OptionInstance.cachedConstantTooltip(Component.translatable("options.rtcraft.water.tooltip")),
 			RtConfig.water(),
 			v -> RtConfig.setWater(v));
+		OptionInstance<Boolean> cinematic = OptionInstance.createBoolean(
+			"options.rtcraft.cinematic",
+			OptionInstance.cachedConstantTooltip(Component.translatable("options.rtcraft.cinematic.tooltip")),
+			RtConfig.cinematic(),
+			v -> RtConfig.setCinematic(v));
+		OptionInstance<Boolean> customSky = OptionInstance.createBoolean(
+			"options.rtcraft.sky",
+			OptionInstance.cachedConstantTooltip(Component.translatable("options.rtcraft.sky.tooltip")),
+			RtConfig.customSky(),
+			v -> RtConfig.setCustomSky(v));
 		this.list.addHeader(Component.translatable("options.rtcraft.header").withStyle(ChatFormatting.BOLD, ChatFormatting.UNDERLINE));
-		this.list.addSmall(enabled, water);
+		this.list.addSmall(enabled, water, cinematic, customSky);
 	}
 }

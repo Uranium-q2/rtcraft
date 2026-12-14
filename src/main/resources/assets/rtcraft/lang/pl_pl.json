@@ -3,6 +3,10 @@
 	"options.rtcraft.header": "RTCraft (ray tracing)",
 	"options.rtcraft.enabled": "Grafika RT",
 	"options.rtcraft.enabled.tooltip": "Cienie od słońca i księżyca oraz woda liczone ray tracingiem.",
+	"options.rtcraft.cinematic": "Filmowy wygląd",
+	"options.rtcraft.cinematic.tooltip": "Poświata (bloom), żywsze kolory i ciepła łuna wokół słońca.",
+	"options.rtcraft.sky": "Własne niebo",
+	"options.rtcraft.sky.tooltip": "Kolorowe niebo, okrągłe słońce i księżyc, gwiazdy i miękkie chmury.",
 	"options.rtcraft.water": "Woda RT",
 	"options.rtcraft.water.tooltip": "Fale, odbicia liczone ray tracingiem, efekt Fresnela i odblask słońca na wodzie."
 }

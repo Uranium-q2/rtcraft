@@ -3,6 +3,10 @@
 	"options.rtcraft.header": "RTCraft (ray tracing)",
 	"options.rtcraft.enabled": "RT Graphics",
 	"options.rtcraft.enabled.tooltip": "Ray traced sun and moon shadows and water.",
+	"options.rtcraft.cinematic": "Cinematic Look",
+	"options.rtcraft.cinematic.tooltip": "Bloom, richer colours and a warm glow around the sun.",
+	"options.rtcraft.sky": "Custom Sky",
+	"options.rtcraft.sky.tooltip": "Colourful sky, round sun and moon, stars and soft clouds.",
 	"options.rtcraft.water": "RT Water",
 	"options.rtcraft.water.tooltip": "Waves, ray traced reflections, Fresnel and sun glint on water."
 }

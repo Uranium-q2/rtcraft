@@ -15,6 +15,8 @@ public final class RtConfig {
 
 	private static volatile boolean enabled = true;
 	private static volatile boolean water = true;
+	private static volatile boolean cinematic = true;
+	private static volatile boolean customSky = true;
 
 	static {
 		Properties p = new Properties();
@@ -27,6 +29,8 @@ public final class RtConfig {
 		}
 		enabled = Boolean.parseBoolean(p.getProperty("enabled", "true"));
 		water = Boolean.parseBoolean(p.getProperty("water", "true"));
+		cinematic = Boolean.parseBoolean(p.getProperty("cinematic", "true"));
+		customSky = Boolean.parseBoolean(p.getProperty("sky", "true"));
 	}
 
 	/** Master switch for all RTCraft graphics (toggled in game with the RTCraft key, K by default). */
@@ -37,6 +41,26 @@ public final class RtConfig {
 	/** Ray traced water reflections. */
 	public static boolean water() {
 		return water;
+	}
+
+	/** Bloom, colour grading and sun glow. */
+	public static boolean cinematic() {
+		return cinematic;
+	}
+
+	public static void setCinematic(boolean on) {
+		cinematic = on;
+		save();
+	}
+
+	/** Own sky: gradient, round sun and moon, stars, soft clouds. */
+	public static boolean customSky() {
+		return customSky;
+	}
+
+	public static void setCustomSky(boolean on) {
+		customSky = on;
+		save();
 	}
 
 	public static void setEnabled(boolean on) {
@@ -53,6 +77,8 @@ public final class RtConfig {
 		Properties p = new Properties();
 		p.setProperty("enabled", Boolean.toString(enabled));
 		p.setProperty("water", Boolean.toString(water));
+		p.setProperty("cinematic", Boolean.toString(cinematic));
+		p.setProperty("sky", Boolean.toString(customSky));
 		try {
 			Files.createDirectories(FILE.getParent());
 			try (Writer w = Files.newBufferedWriter(FILE)) {

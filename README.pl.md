@@ -67,8 +67,9 @@ Obecne ograniczenia geometrii:
 
 ## Opcje
 
-W grze: **Opcje → Ustawienia grafiki → RTCraft (ray tracing)** ma dwa przełączniki: **Grafika RT** (wszystko,
-co rysuje RTCraft) i **Woda RT**. Zapisują się w `config/rtcraft.properties`.
+W grze: **Opcje → Ustawienia grafiki → RTCraft (ray tracing)** ma cztery przełączniki: **Grafika RT** (wszystko,
+co rysuje RTCraft), **Woda RT**, **Filmowy wygląd** (bloom, żywsze kolory, ciepła łuna wokół słońca) i
+**Własne niebo** (kolorowe niebo, okrągłe słońce i księżyc, gwiazdy, miękkie chmury zamiast kanciastych). Zapisują się w `config/rtcraft.properties`.
 
 Zaawansowane ustawienia to flagi JVM:
 
@@ -81,7 +82,10 @@ Zaawansowane ustawienia to flagi JVM:
 | `-Drtcraft.shadowStrength=1.0` | Jak ciemne są cienie (0 = brak) |
 | `-Drtcraft.shadowSoftness=0.035` | Wielkość źródła światła (szerokość półcienia) |
 | `-Drtcraft.tint=1.0` | Ciepło-zimna korekta kolorów w świetle i w cieniu (0 = brak) |
-| `-Drtcraft.debug=0` | 1 = maska cieni, 2 = kierunki powierzchni, 3 = ekspozycja na niebo, 4 = wykrywanie wody |
+| `-Drtcraft.aoStrength=0.7` | Siła cieniowania kątów (AO) z RT (0 = wyłączone) |
+| `-Drtcraft.aoRays=3` | Liczba promieni AO na piksel |
+| `-Drtcraft.bloom=0.45` | Siła poświaty (bloom) |
+| `-Drtcraft.debug=0` | 1 = maska cieni, 2 = kierunki powierzchni, 3 = ekspozycja na niebo, 4 = wykrywanie wody, 5 = AO |
 
 Flagi wpisuje się w launcherze: Instalacje → profil → Więcej opcji → Argumenty JVM.
 

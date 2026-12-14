@@ -67,8 +67,9 @@ Known limitations of the current geometry:
 
 ## Options
 
-In game: **Options → Video Settings → RTCraft (ray tracing)** has two switches, **RT Graphics** (everything
-RTCraft draws) and **RT Water**. They are saved to `config/rtcraft.properties`.
+In game: **Options → Video Settings → RTCraft (ray tracing)** has four switches: **RT Graphics** (everything
+RTCraft draws), **RT Water**, **Cinematic Look** (bloom, richer colours, warm glow around the sun) and
+**Custom Sky** (colourful sky, round sun and moon, stars, soft clouds instead of the blocky ones). They are saved to `config/rtcraft.properties`.
 
 Advanced settings are JVM flags:
 
@@ -81,7 +82,10 @@ Advanced settings are JVM flags:
 | `-Drtcraft.shadowStrength=1.0` | How dark shadows are (0 = off) |
 | `-Drtcraft.shadowSoftness=0.035` | Size of the light source (penumbra width) |
 | `-Drtcraft.tint=1.0` | Warm/cool colour grading of lit and shadowed areas (0 = none) |
-| `-Drtcraft.debug=0` | 1 = shadow mask, 2 = normals, 3 = sky exposure, 4 = water detection |
+| `-Drtcraft.aoStrength=0.7` | Ray traced ambient occlusion strength (0 = off) |
+| `-Drtcraft.aoRays=3` | AO rays per pixel |
+| `-Drtcraft.bloom=0.45` | Bloom strength |
+| `-Drtcraft.debug=0` | 1 = shadow mask, 2 = normals, 3 = sky exposure, 4 = water detection, 5 = AO |
 
 ## Building
 

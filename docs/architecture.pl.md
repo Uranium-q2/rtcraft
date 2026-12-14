@@ -116,6 +116,19 @@ trafienia z ekranu, gdy jest widoczny, a w przeciwnym razie przyciemniony kolor 
 Odbicie jest mieszane według przybliżenia Fresnela (Schlick), a tam, gdzie woda nie jest w cieniu,
 dochodzi odblask słońca. Efekt wygasa przy granicy obszaru RT.
 
+## Wygląd (etap 4)
+
+- **AO:** przebieg trace wysyła też krótkie promienie (2,5 bloku) z powierzchni bloków; wynik jest rozmywany
+  razem z cieniami i przyciemnia kąty oraz miejsca pod nawisami.
+- **Szklana woda:** dno jest zbierane z małego koła wokół punktu przesuniętego przez fale (znikają paski
+  tekstury wody z vanilli), część niebieskiej warstwy vanilli jest cofana, potem dochodzi pochłanianie zależne
+  od głębokości, odbicia Fresnela i odblask słońca.
+- **Własne niebo:** piksele nieba są zastępowane niebem proceduralnym (gradient z kolorami wschodu i zachodu,
+  okrągłe słońce i księżyc, migające gwiazdy, chmury z szumu fbm na wysokości Y 270). Chmury vanilli są
+  wyłączane przez `LevelRenderer.shouldRenderClouds`, a daleki teren przechodzi w nowy horyzont.
+- **Filmowy wygląd:** bloom w ćwiartce rozdzielczości (jasne miejsca + rozmycie Gaussa), ciepła łuna wokół
+  słońca na dalekim terenie i końcowa korekta kolorów (nasycenie, łagodna krzywa S).
+
 ## Ustawienia
 
 `RtConfig` przechowuje przełączniki gracza (`enabled`, `water`) i zapisuje je w `config/rtcraft.properties`.
