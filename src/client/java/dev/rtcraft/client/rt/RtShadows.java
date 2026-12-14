@@ -707,13 +707,12 @@ public final class RtShadows implements AutoCloseable {
 		// Directional waves whose wavelengths divide 16 blocks, so the pattern stays put when the TLAS origin
 		// (a section corner) moves. Returns the surface normal.
 		vec3 waveNormal(vec2 x, float t) {
-			const vec3 W[8] = vec3[](vec3(3, 1, 1.1), vec3(-2, 5, 0.8), vec3(7, -3, 1.7),
-				vec3(-9, -11, 2.3), vec3(13, 6, 2.9), vec3(-17, 4, 3.4), vec3(23, -19, 4.1), vec3(-29, -8, 4.8));
+			const vec3 W[6] = vec3[](vec3(3, 1, 1.1), vec3(-2, 5, 0.8), vec3(7, -3, 1.7),
+				vec3(-9, -11, 2.3), vec3(13, 6, 2.9), vec3(-17, 4, 3.4));
 			vec2 g = vec2(0.0);
-			for (int i = 0; i < 8; i++) {
+			for (int i = 0; i < 6; i++) {
 				vec2 k = W[i].xy * (6.2831853 / 16.0);
-				// visible ripples down to half a block, still calm enough for clear reflections
-				float slope = 0.085 / (1.0 + float(i) * 0.25);
+				float slope = 0.055 / (1.0 + float(i) * 0.35); // gentle ripples: reflections stay mirror-like
 				g += normalize(k) * cos(dot(k, x) + W[i].z * t) * slope;
 			}
 			return normalize(vec3(-g.x, 1.0, -g.y));
@@ -828,7 +827,7 @@ public final class RtShadows implements AutoCloseable {
 			vec3 shadeMul = shadedBottom / max(raw, vec3(0.02)); // this pixel's shadow/AO shading
 			// a shadow seen through water is softer: light scattered in the water fills it, so undo half of it
 			shadeMul /= mix(vec3(1.0), RT_SHADOW_TINT, 0.5 * shadow * k);
-			vec2 centre = vec2(p) + N.xz * min(depthV + 0.5, 3.0) * 70.0 / (1.0 + dist * 0.12);
+			vec2 centre = vec2(p) + N.xz * min(depthV, 3.0) * 55.0 / (1.0 + dist * 0.12);
 			float radius = clamp(40.0 / (1.0 + dist), 1.5, 4.0);
 			vec3 acc = vec3(0.0);
 			float accW = 0.0, accD = 0.0;
@@ -913,7 +912,7 @@ public final class RtShadows implements AutoCloseable {
 			// the waves' own light and dark sides, in sun and shade alike
 			vec2 ld = pc.light.xz + vec2(1e-4);
 			float tilt = dot(N.xz, normalize(ld)) * 1.6 + dot(N.xz, normalize(-V.xz + vec2(1e-4))) * 0.9;
-			c *= 1.0 + clamp(tilt * 1.4, -0.3, 0.3);
+			c *= 1.0 + clamp(tilt, -0.25, 0.25);
 			return mix(shadedBottom, c, edge);
 		}
 
