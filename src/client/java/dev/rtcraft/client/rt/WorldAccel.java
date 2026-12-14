@@ -1,0 +1,551 @@
+package dev.rtcraft.client.rt;
+
+import static dev.rtcraft.client.rt.VkMem.check;
+import static org.lwjgl.vulkan.KHRAccelerationStructure.*;
+import static org.lwjgl.vulkan.VK10.*;
+import static org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2;
+
+import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
+import com.mojang.renderpearl.backend.vulkan.VulkanQueue;
+import dev.rtcraft.client.RTCraftClient;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.nio.LongBuffer;
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.phys.Vec3;
+import org.lwjgl.PointerBuffer;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
+import org.lwjgl.vulkan.*;
+
+/**
+ * World acceleration structure: one BLAS per 16^3 section (built from block occupancy, independent of
+ * the renderer, so it works with vanilla and Sodium), one TLAS rebuilt every client tick around the player.
+ * Everything runs on the client (render) thread; at most one batch is in flight, guarded by a fence.
+ */
+public final class WorldAccel implements AutoCloseable {
+	private static final int RADIUS_CHUNKS = Integer.getInteger("rtcraft.radius", 8);
+	private static final long MESH_BUDGET_NS = 3_000_000L;
+	private static final int MAX_BUILDS_PER_TICK = 64;
+	private static final int PROBE_EVERY_TICKS = 100;
+
+	private record SectionAS(long blas, GpuAlloc.Buf storage, long address, int triangles) {}
+
+	private record PendingBuild(long key, long blas, GpuAlloc.Buf storage, int triangles,
+		VkAccelerationStructureBuildGeometryInfoKHR.Buffer info, long scratchSize, int primitiveCount) {}
+
+	private final VkDevice dev;
+	private final VulkanQueue queue;
+	private final GpuAlloc alloc;
+	private final long scratchAlign;
+	private final RtProbe probe;
+
+	private final Long2ObjectOpenHashMap<SectionAS> sections = new Long2ObjectOpenHashMap<>();
+	private final LongOpenHashSet dirty = new LongOpenHashSet();
+	private final LongOpenHashSet pendingRemove = new LongOpenHashSet();
+	private ClientLevel level;
+
+	private final long cmdPool;
+	private final VkCommandBuffer cmd;
+	private final long fence;
+	private boolean inFlight;
+	private final List<GpuAlloc.Buf> transientBufs = new ArrayList<>();
+
+	private long tlas;
+	private GpuAlloc.Buf tlasBuf;
+	private GpuAlloc.Buf instBuf;
+	private int originX, originY, originZ;
+	private int instanceCount;
+
+	private long ticks;
+	private boolean probeInFlight;
+	private double probeExpected;
+	private long totalTriangles;
+
+	public WorldAccel(VulkanDevice vulkanDevice) {
+		this.dev = vulkanDevice.vkDevice();
+		this.queue = vulkanDevice.graphicsQueue();
+		this.alloc = new GpuAlloc(this.dev);
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps = VkPhysicalDeviceAccelerationStructurePropertiesKHR.calloc(stack).sType$Default();
+			vkGetPhysicalDeviceProperties2(this.dev.getPhysicalDevice(), VkPhysicalDeviceProperties2.calloc(stack).sType$Default().pNext(asProps.address()));
+			this.scratchAlign = Math.max(1, asProps.minAccelerationStructureScratchOffsetAlignment());
+
+			LongBuffer lb = stack.mallocLong(1);
+			check(vkCreateCommandPool(this.dev, VkCommandPoolCreateInfo.calloc(stack).sType$Default()
+				.flags(VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
+				.queueFamilyIndex(this.queue.queueFamilyIndex()), null, lb), "vkCreateCommandPool");
+			this.cmdPool = lb.get(0);
+			PointerBuffer pcb = stack.mallocPointer(1);
+			check(vkAllocateCommandBuffers(this.dev, VkCommandBufferAllocateInfo.calloc(stack).sType$Default()
+				.commandPool(this.cmdPool).level(VK_COMMAND_BUFFER_LEVEL_PRIMARY).commandBufferCount(1), pcb), "vkAllocateCommandBuffers");
+			this.cmd = new VkCommandBuffer(pcb.get(0), this.dev);
+			check(vkCreateFence(this.dev, VkFenceCreateInfo.calloc(stack).sType$Default(), null, lb), "vkCreateFence");
+			this.fence = lb.get(0);
+		}
+		this.probe = new RtProbe(this.dev, this.alloc);
+		RTCraftClient.LOG.info("World acceleration structure ready (radius {} chunks)", RADIUS_CHUNKS);
+	}
+
+	// ------------------------------------------------------------------ events (client thread)
+
+	/** Chunk events can arrive before the first tick in a new world, so switch levels from either side. */
+	private void switchLevel(ClientLevel lvl) {
+		if (lvl == this.level) return;
+		resetWorld();
+		this.level = lvl;
+		this.needsScan = true;
+	}
+
+	/** Marks every already-loaded chunk around the player (covers chunks loaded before we noticed the world). */
+	private void scanLoadedChunks(int psx, int psz) {
+		for (int cx = psx - RADIUS_CHUNKS; cx <= psx + RADIUS_CHUNKS; cx++) {
+			for (int cz = psz - RADIUS_CHUNKS; cz <= psz + RADIUS_CHUNKS; cz++) {
+				LevelChunk c = getChunk(cx, cz);
+				if (c != null) markColumn(c, cx, cz);
+			}
+		}
+	}
+
+	private boolean needsScan;
+
+	public void onChunkLoad(ClientLevel lvl, LevelChunk chunk) {
+		switchLevel(lvl);
+		int cx = chunk.getPos().x(), cz = chunk.getPos().z();
+		markColumn(chunk, cx, cz);
+		// neighbours' border faces may now be culled differently
+		for (int[] d : new int[][] {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}) {
+			LevelChunk n = getChunk(cx + d[0], cz + d[1]);
+			if (n != null) markColumn(n, cx + d[0], cz + d[1]);
+		}
+	}
+
+	public void onChunkUnload(ClientLevel lvl, LevelChunk chunk) {
+		if (lvl != this.level) return;
+		int cx = chunk.getPos().x(), cz = chunk.getPos().z();
+		int minSy = lvl.getMinSectionY();
+		for (int i = 0; i < lvl.getSectionsCount(); i++) {
+			long key = SectionPos.asLong(cx, minSy + i, cz);
+			this.dirty.remove(key);
+			if (this.sections.containsKey(key)) this.pendingRemove.add(key);
+		}
+	}
+
+	public void onBlockChanged(BlockPos pos) {
+		int sx = pos.getX() >> 4, sy = pos.getY() >> 4, sz = pos.getZ() >> 4;
+		this.dirty.add(SectionPos.asLong(sx, sy, sz));
+		int lx = pos.getX() & 15, ly = pos.getY() & 15, lz = pos.getZ() & 15;
+		if (lx == 0) this.dirty.add(SectionPos.asLong(sx - 1, sy, sz));
+		if (lx == 15) this.dirty.add(SectionPos.asLong(sx + 1, sy, sz));
+		if (ly == 0) this.dirty.add(SectionPos.asLong(sx, sy - 1, sz));
+		if (ly == 15) this.dirty.add(SectionPos.asLong(sx, sy + 1, sz));
+		if (lz == 0) this.dirty.add(SectionPos.asLong(sx, sy, sz - 1));
+		if (lz == 15) this.dirty.add(SectionPos.asLong(sx, sy, sz + 1));
+	}
+
+	private void markColumn(LevelChunk chunk, int cx, int cz) {
+		LevelChunkSection[] secs = chunk.getSections();
+		for (int i = 0; i < secs.length; i++) {
+			if (secs[i] != null && !secs[i].hasOnlyAir()) {
+				this.dirty.add(SectionPos.asLong(cx, chunk.getSectionYFromSectionIndex(i), cz));
+			}
+		}
+	}
+
+	// ------------------------------------------------------------------ per tick
+
+	public void tick(Minecraft mc) {
+		switchLevel(mc.level);
+		if (this.level == null || mc.player == null) return;
+
+		if (this.inFlight) {
+			if (vkGetFenceStatus(this.dev, this.fence) != VK_SUCCESS) return; // GPU still busy: try next tick
+			finishBatch();
+		}
+		this.ticks++;
+
+		Vec3 eye = mc.player.getEyePosition();
+		int psx = Mth.floorDiv(eye.x), psy = Mth.floorDiv(eye.y), psz = Mth.floorDiv(eye.z);
+
+		if (this.needsScan) {
+			this.needsScan = false;
+			scanLoadedChunks(psx, psz);
+		}
+		for (long key : this.pendingRemove) destroySection(this.sections.remove(key));
+		this.pendingRemove.clear();
+		if (this.ticks % 40 == 0) evictFar(psx, psz);
+
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			check(vkResetCommandBuffer(this.cmd, 0), "vkResetCommandBuffer");
+			check(vkBeginCommandBuffer(this.cmd, VkCommandBufferBeginInfo.calloc(stack).sType$Default()
+				.flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)), "vkBeginCommandBuffer");
+
+			boolean built = buildDirtySections(stack, psx, psy, psz);
+			boolean tlasBuilt = buildTlas(stack, psx, psy, psz, built);
+
+			if (tlasBuilt && this.ticks % PROBE_EVERY_TICKS == 0) {
+				this.probeExpected = cpuDistanceDown(eye);
+				this.probe.record(this.cmd, this.tlas,
+					(float) (eye.x - this.originX), (float) (eye.y - this.originY), (float) (eye.z - this.originZ),
+					0f, -1f, 0f, 400f);
+				this.probeInFlight = true;
+			}
+
+			check(vkEndCommandBuffer(this.cmd), "vkEndCommandBuffer");
+			if (!built && !tlasBuilt) return; // empty command buffer: nothing to submit
+
+			check(vkResetFences(this.dev, this.fence), "vkResetFences");
+			check(vkQueueSubmit(this.queue.vkQueue(), VkSubmitInfo.calloc(stack).sType$Default().pCommandBuffers(stack.pointers(this.cmd)), this.fence), "vkQueueSubmit");
+			this.inFlight = true;
+		}
+	}
+
+	private void finishBatch() {
+		this.inFlight = false;
+		for (GpuAlloc.Buf b : this.transientBufs) b.free();
+		this.transientBufs.clear();
+		if (this.probeInFlight) {
+			this.probeInFlight = false;
+			float gpu = this.probe.resultT();
+			RTCraftClient.LOG.info(
+				"RT world: {} sections, {} triangles, {} MB GPU, {} dirty | probe down: GPU t={} CPU t={} -> {}",
+				this.sections.size(), this.totalTriangles, this.alloc.liveBytes() / (1024 * 1024), this.dirty.size(),
+				String.format("%.3f", gpu), String.format("%.3f", this.probeExpected),
+				(this.probeExpected < 0 && gpu < 0) || Math.abs(gpu - this.probeExpected) < 0.01 ? "MATCH" : "MISMATCH");
+		}
+	}
+
+	// ------------------------------------------------------------------ BLAS
+
+	private boolean buildDirtySections(MemoryStack stack, int psx, int psy, int psz) {
+		if (this.dirty.isEmpty()) return false;
+
+		// nearest dirty sections inside the radius first
+		LongArrayList candidates = new LongArrayList();
+		for (long key : this.dirty) {
+			if (Math.abs(SectionPos.x(key) - psx) <= RADIUS_CHUNKS && Math.abs(SectionPos.z(key) - psz) <= RADIUS_CHUNKS) {
+				candidates.add(key);
+			}
+		}
+		candidates.sort((a, b) -> Integer.compare(dist2(a, psx, psy, psz), dist2(b, psx, psy, psz)));
+
+		List<PendingBuild> builds = new ArrayList<>();
+		long deadline = System.nanoTime() + MESH_BUDGET_NS;
+		long scratchTotal = 0;
+		for (int i = 0; i < candidates.size() && builds.size() < MAX_BUILDS_PER_TICK && System.nanoTime() < deadline; i++) {
+			long key = candidates.getLong(i);
+			this.dirty.remove(key);
+			boolean[] occ = snapshot(key);
+			SectionMesher.Mesh mesh = occ == null ? null : SectionMesher.mesh(occ);
+			if (mesh == null || mesh.triangleCount() == 0) {
+				destroySection(this.sections.remove(key));
+				continue;
+			}
+			PendingBuild pb = prepareBlas(stack, key, mesh);
+			scratchTotal += alignUp(pb.scratchSize, this.scratchAlign);
+			builds.add(pb);
+		}
+		if (builds.isEmpty()) return false;
+
+		GpuAlloc.Buf scratch = this.alloc.create(scratchTotal + this.scratchAlign, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuAlloc.Kind.DEVICE, this.scratchAlign);
+		this.transientBufs.add(scratch);
+		long scratchAddr = alignUp(scratch.address, this.scratchAlign);
+		for (PendingBuild pb : builds) {
+			pb.info.scratchData().deviceAddress(scratchAddr);
+			scratchAddr += alignUp(pb.scratchSize, this.scratchAlign);
+			VkAccelerationStructureBuildRangeInfoKHR.Buffer range = VkAccelerationStructureBuildRangeInfoKHR.calloc(1, stack).primitiveCount(pb.primitiveCount);
+			vkCmdBuildAccelerationStructuresKHR(this.cmd, pb.info, stack.pointers(range.address()));
+
+			long address = vkGetAccelerationStructureDeviceAddressKHR(this.dev,
+				VkAccelerationStructureDeviceAddressInfoKHR.calloc(stack).sType$Default().accelerationStructure(pb.blas));
+			SectionAS old = this.sections.put(pb.key, new SectionAS(pb.blas, pb.storage, address, pb.triangles));
+			destroySection(old);
+			this.totalTriangles += pb.triangles;
+		}
+
+		VkMemoryBarrier.Buffer barrier = VkMemoryBarrier.calloc(1, stack).sType$Default()
+			.srcAccessMask(VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR)
+			.dstAccessMask(VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+		vkCmdPipelineBarrier(this.cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+			VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, barrier, null, null);
+		return true;
+	}
+
+	private PendingBuild prepareBlas(MemoryStack stack, long key, SectionMesher.Mesh mesh) {
+		GpuAlloc.Buf vb = this.alloc.create(mesh.vertices().length * 4L,
+			VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, GpuAlloc.Kind.UPLOAD, 16);
+		MemoryUtil.memFloatBuffer(vb.mapped, mesh.vertices().length).put(mesh.vertices());
+		vb.flush();
+		GpuAlloc.Buf ib = this.alloc.create(mesh.indices().length * 4L,
+			VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, GpuAlloc.Kind.UPLOAD, 16);
+		MemoryUtil.memIntBuffer(ib.mapped, mesh.indices().length).put(mesh.indices());
+		ib.flush();
+		this.transientBufs.add(vb);
+		this.transientBufs.add(ib);
+
+		VkAccelerationStructureGeometryKHR.Buffer geom = VkAccelerationStructureGeometryKHR.calloc(1, stack);
+		geom.sType$Default().geometryType(VK_GEOMETRY_TYPE_TRIANGLES_KHR).flags(VK_GEOMETRY_OPAQUE_BIT_KHR);
+		VkAccelerationStructureGeometryTrianglesDataKHR tri = geom.geometry().triangles();
+		tri.sType$Default()
+			.vertexFormat(VK_FORMAT_R32G32B32_SFLOAT)
+			.vertexStride(12)
+			.maxVertex(mesh.vertexCount() - 1)
+			.indexType(VK_INDEX_TYPE_UINT32);
+		tri.vertexData().deviceAddress(vb.address);
+		tri.indexData().deviceAddress(ib.address);
+
+		VkAccelerationStructureBuildGeometryInfoKHR.Buffer info = VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
+		info.sType$Default()
+			.type(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
+			.flags(VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR)
+			.mode(VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
+			.geometryCount(1)
+			.pGeometries(geom);
+
+		int prims = mesh.triangleCount();
+		VkAccelerationStructureBuildSizesInfoKHR sizes = VkAccelerationStructureBuildSizesInfoKHR.calloc(stack).sType$Default();
+		vkGetAccelerationStructureBuildSizesKHR(this.dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, info.get(0), stack.ints(prims), sizes);
+
+		GpuAlloc.Buf storage = this.alloc.create(sizes.accelerationStructureSize(),
+			VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, GpuAlloc.Kind.DEVICE, 256);
+		long blas = createAs(stack, storage, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR);
+		info.dstAccelerationStructure(blas);
+		return new PendingBuild(key, blas, storage, prims, info, sizes.buildScratchSize(), prims);
+	}
+
+	// ------------------------------------------------------------------ TLAS
+
+	private boolean buildTlas(MemoryStack stack, int psx, int psy, int psz, boolean blasChanged) {
+		int n = this.sections.size();
+		if (n == 0) return false;
+		int ox = psx << 4, oy = psy << 4, oz = psz << 4;
+		boolean originMoved = ox != this.originX || oy != this.originY || oz != this.originZ;
+		boolean probeTick = this.ticks % PROBE_EVERY_TICKS == 0;
+		if (!blasChanged && !originMoved && this.tlas != 0 && n == this.instanceCount && !probeTick) return false;
+		this.originX = ox;
+		this.originY = oy;
+		this.originZ = oz;
+
+		long instBytes = (long) n * VkAccelerationStructureInstanceKHR.SIZEOF;
+		if (this.instBuf == null || this.instBuf.size < instBytes) {
+			if (this.instBuf != null) this.instBuf.free();
+			this.instBuf = this.alloc.create(instBytes + instBytes / 2 + VkAccelerationStructureInstanceKHR.SIZEOF,
+				VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, GpuAlloc.Kind.UPLOAD, 16);
+		}
+		long p = this.instBuf.mapped;
+		int i = 0;
+		var it = this.sections.long2ObjectEntrySet().fastIterator();
+		while (it.hasNext()) {
+			var e = it.next();
+			long key = e.getLongKey();
+			long instAddr = p + (long) i * VkAccelerationStructureInstanceKHR.SIZEOF;
+			VkAccelerationStructureInstanceKHR inst = VkAccelerationStructureInstanceKHR.create(instAddr);
+			// 3x4 row-major transform at offset 0: identity rotation + section offset from the TLAS origin
+			long m = instAddr + VkAccelerationStructureInstanceKHR.TRANSFORM;
+			float[] row = {
+				1f, 0f, 0f, (SectionPos.x(key) << 4) - ox,
+				0f, 1f, 0f, (SectionPos.y(key) << 4) - oy,
+				0f, 0f, 1f, (SectionPos.z(key) << 4) - oz};
+			for (int j = 0; j < 12; j++) MemoryUtil.memPutFloat(m + j * 4L, row[j]);
+			inst.instanceCustomIndex(0)
+				.mask(0xFF)
+				.instanceShaderBindingTableRecordOffset(0)
+				.flags(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR)
+				.accelerationStructureReference(e.getValue().address);
+			i++;
+		}
+		this.instBuf.flush();
+		this.instanceCount = n;
+
+		VkAccelerationStructureGeometryKHR.Buffer geom = VkAccelerationStructureGeometryKHR.calloc(1, stack);
+		geom.sType$Default().geometryType(VK_GEOMETRY_TYPE_INSTANCES_KHR).flags(VK_GEOMETRY_OPAQUE_BIT_KHR);
+		geom.geometry().instances().sType$Default().arrayOfPointers(false).data().deviceAddress(this.instBuf.address);
+		VkAccelerationStructureBuildGeometryInfoKHR.Buffer info = VkAccelerationStructureBuildGeometryInfoKHR.calloc(1, stack);
+		info.sType$Default()
+			.type(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
+			.flags(VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR)
+			.mode(VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR)
+			.geometryCount(1)
+			.pGeometries(geom);
+		VkAccelerationStructureBuildSizesInfoKHR sizes = VkAccelerationStructureBuildSizesInfoKHR.calloc(stack).sType$Default();
+		vkGetAccelerationStructureBuildSizesKHR(this.dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, info.get(0), stack.ints(n), sizes);
+
+		if (this.tlasBuf == null || this.tlasBuf.size < sizes.accelerationStructureSize()) {
+			if (this.tlas != 0) vkDestroyAccelerationStructureKHR(this.dev, this.tlas, null);
+			if (this.tlasBuf != null) this.tlasBuf.free();
+			this.tlasBuf = this.alloc.create(sizes.accelerationStructureSize() * 3 / 2 + 4096,
+				VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, GpuAlloc.Kind.DEVICE, 256);
+			this.tlas = createAs(stack, this.tlasBuf, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR);
+		}
+		GpuAlloc.Buf scratch = this.alloc.create(sizes.buildScratchSize() + this.scratchAlign,
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuAlloc.Kind.DEVICE, this.scratchAlign);
+		this.transientBufs.add(scratch);
+		info.dstAccelerationStructure(this.tlas);
+		info.scratchData().deviceAddress(alignUp(scratch.address, this.scratchAlign));
+
+		VkAccelerationStructureBuildRangeInfoKHR.Buffer range = VkAccelerationStructureBuildRangeInfoKHR.calloc(1, stack).primitiveCount(n);
+		vkCmdBuildAccelerationStructuresKHR(this.cmd, info, stack.pointers(range.address()));
+
+		VkMemoryBarrier.Buffer barrier = VkMemoryBarrier.calloc(1, stack).sType$Default()
+			.srcAccessMask(VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR)
+			.dstAccessMask(VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+		vkCmdPipelineBarrier(this.cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+			VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, barrier, null, null);
+		return true;
+	}
+
+	// ------------------------------------------------------------------ world data (client thread)
+
+	private static boolean occludes(BlockState state) {
+		return !state.isAir() && state.canOcclude();
+	}
+
+	private LevelChunk getChunk(int cx, int cz) {
+		if (this.level == null) return null;
+		return (LevelChunk) this.level.getChunkSource().getChunk(cx, cz, ChunkStatus.FULL, false);
+	}
+
+	/** 0 = not loaded (treat as solid), 1 = empty/air section, 2 = section present (written to out[0]). */
+	private int sectionAt(int sx, int sy, int sz, LevelChunkSection[] out) {
+		int idx = sy - this.level.getMinSectionY();
+		if (idx < 0) return 0; // below the world: closed
+		if (idx >= this.level.getSectionsCount()) return 1; // above the world: open sky
+		LevelChunk chunk = getChunk(sx, sz);
+		if (chunk == null) return 0;
+		LevelChunkSection s = chunk.getSections()[idx];
+		if (s == null || s.hasOnlyAir()) return 1;
+		out[0] = s;
+		return 2;
+	}
+
+	private boolean[] snapshot(long key) {
+		int sx = SectionPos.x(key), sy = SectionPos.y(key), sz = SectionPos.z(key);
+		LevelChunkSection[] tmp = new LevelChunkSection[1];
+		if (sectionAt(sx, sy, sz, tmp) != 2) return null;
+		LevelChunkSection self = tmp[0];
+		boolean[] occ = new boolean[SectionMesher.P * SectionMesher.P * SectionMesher.P];
+		for (int y = 0; y < 16; y++)
+			for (int z = 0; z < 16; z++)
+				for (int x = 0; x < 16; x++)
+					occ[SectionMesher.idx(x + 1, y + 1, z + 1)] = occludes(self.getBlockState(x, y, z));
+
+		// one-voxel border from the 6 face neighbours
+		int[][] dirs = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+		for (int[] d : dirs) {
+			int state = sectionAt(sx + d[0], sy + d[1], sz + d[2], tmp);
+			for (int a = 0; a < 16; a++) {
+				for (int b = 0; b < 16; b++) {
+					int x, y, z, px, py, pz;
+					if (d[0] != 0) { x = d[0] < 0 ? 15 : 0; y = a; z = b; px = d[0] < 0 ? 0 : 17; py = a + 1; pz = b + 1; }
+					else if (d[1] != 0) { x = a; y = d[1] < 0 ? 15 : 0; z = b; px = a + 1; py = d[1] < 0 ? 0 : 17; pz = b + 1; }
+					else { x = a; y = b; z = d[2] < 0 ? 15 : 0; px = a + 1; py = b + 1; pz = d[2] < 0 ? 0 : 17; }
+					boolean v = switch (state) {
+						case 0 -> true;
+						case 1 -> false;
+						default -> occludes(tmp[0].getBlockState(x, y, z));
+					};
+					occ[SectionMesher.idx(px, py, pz)] = v;
+				}
+			}
+		}
+		return occ;
+	}
+
+	/** Expected probe result: distance from the eye straight down to the top of the first occluding block. */
+	private double cpuDistanceDown(Vec3 eye) {
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		int x = (int) Math.floor(eye.x), z = (int) Math.floor(eye.z);
+		int startY = (int) Math.floor(eye.y);
+		for (int y = startY; y >= this.level.getMinY(); y--) {
+			pos.set(x, y, z);
+			if (occludes(this.level.getBlockState(pos))) {
+				double t = eye.y - (y + 1);
+				return t <= 400 ? Math.max(0, t) : -1;
+			}
+		}
+		return -1;
+	}
+
+	// ------------------------------------------------------------------ housekeeping
+
+	private void evictFar(int psx, int psz) {
+		int limit = RADIUS_CHUNKS + 2;
+		LongArrayList far = new LongArrayList();
+		for (long key : this.sections.keySet()) {
+			if (Math.abs(SectionPos.x(key) - psx) > limit || Math.abs(SectionPos.z(key) - psz) > limit) far.add(key);
+		}
+		for (long key : far) {
+			destroySection(this.sections.remove(key));
+			this.dirty.add(key); // rebuild if the player comes back
+		}
+	}
+
+	private void destroySection(SectionAS s) {
+		if (s == null) return;
+		vkDestroyAccelerationStructureKHR(this.dev, s.blas, null);
+		s.storage.free();
+		this.totalTriangles -= s.triangles;
+	}
+
+	private void waitIdle() {
+		if (this.inFlight) {
+			vkWaitForFences(this.dev, this.fence, true, Long.MAX_VALUE);
+			finishBatch();
+		}
+	}
+
+	private void resetWorld() {
+		waitIdle();
+		for (SectionAS s : this.sections.values()) destroySection(s);
+		this.sections.clear();
+		this.dirty.clear();
+		this.pendingRemove.clear();
+		this.instanceCount = 0;
+		this.totalTriangles = 0;
+	}
+
+	@Override
+	public void close() {
+		resetWorld();
+		if (this.tlas != 0) vkDestroyAccelerationStructureKHR(this.dev, this.tlas, null);
+		if (this.tlasBuf != null) this.tlasBuf.free();
+		if (this.instBuf != null) this.instBuf.free();
+		this.probe.close();
+		vkDestroyFence(this.dev, this.fence, null);
+		vkDestroyCommandPool(this.dev, this.cmdPool, null);
+		this.alloc.close();
+	}
+
+	private long createAs(MemoryStack stack, GpuAlloc.Buf storage, int type) {
+		LongBuffer lb = stack.mallocLong(1);
+		check(vkCreateAccelerationStructureKHR(this.dev, VkAccelerationStructureCreateInfoKHR.calloc(stack).sType$Default()
+			.buffer(storage.buffer).offset(0).size(storage.size).type(type), null, lb), "vkCreateAccelerationStructureKHR");
+		return lb.get(0);
+	}
+
+	private static int dist2(long key, int psx, int psy, int psz) {
+		int dx = SectionPos.x(key) - psx, dy = SectionPos.y(key) - psy, dz = SectionPos.z(key) - psz;
+		return dx * dx + dy * dy * 4 + dz * dz;
+	}
+
+	private static long alignUp(long v, long a) {
+		return (v + a - 1) / a * a;
+	}
+
+	/** Minimal local helpers (keeps us independent of Mth method renames). */
+	private static final class Mth {
+		static int floorDiv(double blockCoord) {
+			return (int) Math.floor(blockCoord) >> 4;
+		}
+	}
+}

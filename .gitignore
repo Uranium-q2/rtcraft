@@ -43,3 +43,6 @@ replay_*.log
 tools/
 research/
 run/
+
+# helper scripts from the setup session
+*.ps1

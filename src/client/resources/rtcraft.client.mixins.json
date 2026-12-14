@@ -3,6 +3,7 @@
 	"package": "dev.rtcraft.client.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"client": [
+		"ClientLevelMixin",
 		"VulkanDeviceMixin",
 		"VulkanFeatureSetsMixin"
 	],

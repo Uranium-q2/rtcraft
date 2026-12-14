@@ -20,6 +20,15 @@ loom {
 			sourceSet sourceSets.client
 		}
 	}
+
+	runs {
+		// ./gradlew runRtTest : starts the client and joins run/saves/rt-test directly
+		rtTest {
+			inherit client
+			configName = "RT test world"
+			programArgs "--quickPlaySingleplayer", "rt-test"
+		}
+	}
 }
 
 dependencies {

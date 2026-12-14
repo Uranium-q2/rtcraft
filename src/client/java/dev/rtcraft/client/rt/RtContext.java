@@ -28,15 +28,33 @@ public final class RtContext {
 		RTCraftClient.LOG.info("Hardware ray tracing extensions ENABLED on [{}]", deviceName);
 		try {
 			available = RtSelfTest.run(vulkanDevice);
+			if (available) {
+				world = new WorldAccel(vulkanDevice);
+			}
 		} catch (Throwable t) {
-			RTCraftClient.LOG.error("Ray tracing self-test crashed, RT disabled", t);
+			RTCraftClient.LOG.error("Ray tracing init crashed, RT disabled", t);
 			available = false;
+			world = null;
 		}
 	}
 
 	public static boolean isAvailable() {
 		return available;
 	}
+
+	/** World acceleration structure, or null when RT is unavailable. */
+	public static WorldAccel world() {
+		return world;
+	}
+
+	/** Called on any RT failure at runtime: keep the game running, just turn RT off. */
+	public static void fail(String where, Throwable t) {
+		RTCraftClient.LOG.error("Ray tracing failed in {}, disabling RT for this session", where, t);
+		available = false;
+		world = null;
+	}
+
+	private static WorldAccel world;
 
 	public static VulkanDevice device() {
 		return device;
