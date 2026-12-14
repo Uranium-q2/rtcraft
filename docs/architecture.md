@@ -137,8 +137,54 @@ in shadow. The effect fades out at the edge of the traced area.
 Everything the level frame graph creates is sized from that target, so terrain, entities, translucency, the
 RT passes and the hand all run at the lower resolution. Afterwards `RtUpscale` scales the colour into the real
 main target (Catmull-Rom bicubic with 9 bilinear taps, then contrast-adaptive sharpening) and the GUI is drawn
-at full resolution. With post effects active (spectating a mob) the level is rendered natively. DLSS Super
-Resolution will replace the upscaler at the same spot.
+at full resolution. With post effects active (spectating a mob) the level is rendered natively. 
+
+## DLSS
+
+NVIDIA DLSS Super Resolution replaces the built-in upscaler when the player picks a DLSS mode:
+
+- **Native bridge:** `native/dlss/rtcraft_dlss.cpp` is a small C ABI over the NGX Vulkan API, linked statically
+  with `nvsdk_ngx_s.lib`. Java calls it with the FFM API (`Dlss.java`); no JNI. `native/dlss/build.cmd` (or
+  `gradlew buildDlss`) needs MSVC, the Windows SDK, Vulkan-Headers and the DLSS SDK, which stays outside the
+  repository (its licence does not allow publishing it in source form). The two DLLs land in `build/native` and
+  are bundled into the jar under `natives/windows-x64`, then extracted to `.minecraft/rtcraft/natives` at runtime.
+  A jar built without them simply has no DLSS option.
+- **Device extensions:** NGX lists the extensions it needs; they are added as an optional FeatureSet, so the
+  game enables them only when the GPU supports them. NGX is initialised right after the device is created and
+  shut down before it is destroyed.
+- **Per frame:** the render size comes from NGX's optimal settings for the mode. The level projection gets a
+  Halton (2, 3) sub-pixel jitter. After the level is drawn, a compute pass writes camera motion vectors from the
+  low-resolution depth (reprojecting with the unjittered matrices of this and the previous frame; the hand is
+  treated as static). DLSS then runs with colour, reversed-Z depth and motion vectors, writes the full-resolution
+  image, and that image is copied into the main target before the GUI is drawn. History is reset on teleports
+  and size changes. Any NGX error turns DLSS off for the session and falls back to the built-in upscaler.
+
+## Built-in packs
+
+`RtPacks` registers two resource packs that live in the jar (`src/client/resources/resourcepacks`) with Fabric's
+`ResourceLoader.registerBuiltinPack`, both enabled by default:
+
+- `smooth_font`, `smooth_font_round`, `smooth_font_lato` each replace `minecraft:font/default` with a TrueType
+  provider (Fira Sans Medium, Varela Round, Lato Bold; oversampled) in front of the vanilla bitmap fonts, which stay
+  as a fallback for missing characters. The Text Font option keeps exactly one of them selected (or none).
+- `clear_water` replaces the water textures with a flat light grey at alpha 0.35. That removes the stripe pattern
+  everywhere, and the RT water shader subtracts exactly this known layer (tinted by the default water colour)
+  before applying its own absorption, reflection and glint. The RT Water switch turns this pack on and off with it.
+
+## Under water
+
+When the camera is in water (`CameraRenderState.fogType`), Java finds the surface above it and passes it with a
+night vision flag (night vision, or conduit power under water). RESOLVE then darkens each pixel with its depth
+below the surface, fades the view into a green-teal haze, and marches 12 steps along the view ray; each step casts
+a ray query towards the sun up to the surface, and lit steps add light modulated by a moving noise at the point
+where the sun ray leaves the water, which gives drifting light shafts. `WaterFogEnvironmentMixin` pushes vanilla's
+thick blue water fog far away while RT water is on.
+
+## JIT workaround
+
+JDK 25's C2 compiler crashes when it recompiles `GameRenderer.renderLevel` with our hooks inlined (seen at
+shutdown with DLSS on). `JitWorkaround` adds a compiler directive at start-up that keeps only that method out of
+C2; set `-Drtcraft.noJitWorkaround=true` to skip it.
 
 ## Settings
 

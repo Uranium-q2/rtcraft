@@ -25,6 +25,18 @@ public final class RtFeatureSets {
 		)
 	);
 
+	private static FeatureSet dlss;
+
+	/** Device extensions NGX needs for DLSS, or null when the DLSS bridge is not available. */
+	public static synchronized FeatureSet dlssFeatureSet() {
+		if (dlss == null) {
+			Set<String> ext = Dlss.requiredDeviceExtensions();
+			if (ext.isEmpty()) return null;
+			dlss = new FeatureSet("RTCraft DLSS", ext, Set.of());
+		}
+		return dlss;
+	}
+
 	public static boolean disabledByUser() {
 		return Boolean.getBoolean("rtcraft.disable");
 	}

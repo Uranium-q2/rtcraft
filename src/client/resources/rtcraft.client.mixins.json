@@ -8,7 +8,8 @@
 		"LevelRendererMixin",
 		"VideoSettingsScreenMixin",
 		"VulkanDeviceMixin",
-		"VulkanFeatureSetsMixin"
+		"VulkanFeatureSetsMixin",
+		"WaterFogEnvironmentMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

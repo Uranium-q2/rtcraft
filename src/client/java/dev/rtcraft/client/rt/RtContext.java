@@ -40,6 +40,21 @@ public final class RtContext {
 		}
 	}
 
+	/** Starts NGX (DLSS) on the game's device. */
+	public static void initDlss(VkDevice vk) {
+		try {
+			long gipa = org.lwjgl.vulkan.VK.getFunctionProvider().getFunctionAddress("vkGetInstanceProcAddr");
+			long instance = vk.getPhysicalDevice().getInstance().address();
+			long gdpa;
+			try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+				gdpa = org.lwjgl.vulkan.VK10.vkGetInstanceProcAddr(vk.getPhysicalDevice().getInstance(), stack.UTF8("vkGetDeviceProcAddr"));
+			}
+			Dlss.init(instance, vk.getPhysicalDevice().address(), vk.address(), gipa, gdpa);
+		} catch (Throwable t) {
+			RTCraftClient.LOG.warn("RTCraft DLSS init failed", t);
+		}
+	}
+
 	public static boolean isAvailable() {
 		return available;
 	}

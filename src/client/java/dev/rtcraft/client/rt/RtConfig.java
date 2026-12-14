@@ -19,6 +19,7 @@ public final class RtConfig {
 	private static volatile boolean customSky = true;
 	private static volatile int renderScale = 100;
 	private static volatile float sharpness = 0.6f;
+	private static volatile Dlss.Mode dlssMode = Dlss.Mode.PERFORMANCE;
 
 	static {
 		Properties p = new Properties();
@@ -33,6 +34,7 @@ public final class RtConfig {
 		water = Boolean.parseBoolean(p.getProperty("water", "true"));
 		cinematic = Boolean.parseBoolean(p.getProperty("cinematic", "true"));
 		customSky = Boolean.parseBoolean(p.getProperty("sky", "true"));
+		dlssMode = Dlss.Mode.byKey(p.getProperty("dlss", Dlss.Mode.PERFORMANCE.key));
 		try {
 			renderScale = Math.clamp(Integer.parseInt(p.getProperty("renderScale", "100")), 33, 100);
 			sharpness = Math.clamp(Float.parseFloat(p.getProperty("sharpness", "0.6")), 0f, 1f);
@@ -81,6 +83,16 @@ public final class RtConfig {
 		save();
 	}
 
+	/** DLSS quality mode; OFF uses the render scale slider and the built-in upscaler. */
+	public static Dlss.Mode dlssMode() {
+		return dlssMode;
+	}
+
+	public static void setDlssMode(Dlss.Mode mode) {
+		dlssMode = mode;
+		save();
+	}
+
 	/** Sharpening applied by the upscaler, 0..1. */
 	public static float sharpness() {
 		return sharpness;
@@ -94,6 +106,7 @@ public final class RtConfig {
 	public static void setWater(boolean on) {
 		water = on;
 		save();
+		RtPacks.setEnabled(RtPacks.CLEAR_WATER, on);
 	}
 
 	private static void save() {
@@ -104,6 +117,7 @@ public final class RtConfig {
 		p.setProperty("sky", Boolean.toString(customSky));
 		p.setProperty("renderScale", Integer.toString(renderScale));
 		p.setProperty("sharpness", Float.toString(sharpness));
+		p.setProperty("dlss", dlssMode.key);
 		try {
 			Files.createDirectories(FILE.getParent());
 			try (Writer w = Files.newBufferedWriter(FILE)) {

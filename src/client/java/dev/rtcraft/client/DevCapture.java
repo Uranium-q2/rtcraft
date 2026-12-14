@@ -46,12 +46,23 @@ final class DevCapture {
 		SHOTS.add(new Shot("rtcraft-i-room-rt", "fill 6 121 -55 6 124 -55 stone", true, 0));
 		SHOTS.add(new Shot("rtcraft-i-room-rt", "tp @p 10.5 122.2 -50.5 131 18", true, 0));
 		SHOTS.add(new Shot("rtcraft-i-room-vanilla", null, false, 0));
+		SHOTS.add(new Shot("rtcraft-l-underwater", "time set 5000", true, 0));
+		SHOTS.add(new Shot("rtcraft-l-underwater", "tp @p 40.5 129 -66.5 45 -4", true, 0));
+		SHOTS.add(new Shot("rtcraft-l-underwater-up", "tp @p 40.5 127 -66.5 45 -40", true, 0));
+		SHOTS.add(new Shot("rtcraft-l-underwater-nv", "effect give @p night_vision 30 0 true", true, 0));
+		SHOTS.add(new Shot("rtcraft-l-surface", "effect clear @p", true, 0));
+		SHOTS.add(new Shot("rtcraft-l-surface", "tp @p 32.5 140 -76.5 0 30", true, 0));
 		SHOTS.add(new Shot("rtcraft-j-scale100", "tp @p 11.5 78 -30.5 0 14", true, 0));
 		SHOTS.add(new Shot("rtcraft-j-scale100", "time set 1800", true, 0));
 		SHOTS.add(new Shot("rtcraft-j-scale67", "#scale:67", true, 0));
 		SHOTS.add(new Shot("rtcraft-j-scale50", "#scale:50", true, 0));
 		SHOTS.add(new Shot("rtcraft-j-scale50b", null, true, 0));
+		SHOTS.add(new Shot("rtcraft-k-dlss-off", "#scale:100", true, 0));
+		SHOTS.add(new Shot("rtcraft-k-dlss-quality", "#dlss:quality", true, 0));
+		SHOTS.add(new Shot("rtcraft-k-dlss-performance", "#dlss:performance", true, 0));
+		SHOTS.add(new Shot("rtcraft-k-dlss-ultra", "#dlss:ultraPerformance", true, 0));
 		SHOTS.add(new Shot("rtcraft-g-settings", "#video", true, 0));
+		SHOTS.add(new Shot("rtcraft-z-end", null, true, 0)); // lets the settings screenshot finish writing
 	}
 
 	private static final int WARMUP_TICKS = 300;
@@ -69,6 +80,12 @@ final class DevCapture {
 			command(mc, "gamerule sendCommandFeedback false");
 			command(mc, "gamemode spectator @p");
 			command(mc, "time set 1800");
+			// a deep test pool (built now, so the RT world has rebuilt it before the shots)
+			command(mc, "fill 19 111 -71 45 134 -45 glass hollow");
+			command(mc, "fill 20 112 -70 44 112 -46 sand");
+			command(mc, "fill 20 113 -70 44 134 -46 water");
+			dev.rtcraft.client.rt.RtConfig.setDlssMode(dev.rtcraft.client.rt.Dlss.Mode.OFF);
+			RTCraftClient.LOG.info("Dev capture: DLSS {}", dev.rtcraft.client.rt.Dlss.status());
 		}
 		if (ticksInWorld < WARMUP_TICKS) return;
 
@@ -81,7 +98,8 @@ final class DevCapture {
 		if (--wait > 0) return;
 
 		Shot s = SHOTS.get(shot);
-		RTCraftClient.LOG.info("Dev capture: {} at {} FPS (render scale {}%)", s.name, mc.getFps(), dev.rtcraft.client.rt.RtConfig.renderScale());
+		RTCraftClient.LOG.info("Dev capture: {} at {} FPS (render scale {}%, DLSS {})", s.name, mc.getFps(),
+			dev.rtcraft.client.rt.RtConfig.renderScale(), dev.rtcraft.client.rt.RtConfig.dlssMode().key);
 		Screenshot.grab(mc.gameDirectory, s.name + ".png", mc.gameRenderer.mainRenderTarget(), 1,
 			msg -> RTCraftClient.LOG.info("Dev capture: {}", msg.getString()));
 		shot++;
@@ -101,6 +119,8 @@ final class DevCapture {
 		RtShadows.setDebugMode(s.debug);
 		if (s.command != null && s.command.startsWith("#scale:")) {
 			dev.rtcraft.client.rt.RtConfig.setRenderScale(Integer.parseInt(s.command.substring(7)));
+		} else if (s.command != null && s.command.startsWith("#dlss:")) {
+			dev.rtcraft.client.rt.RtConfig.setDlssMode(dev.rtcraft.client.rt.Dlss.Mode.byKey(s.command.substring(6)));
 		} else if ("#video".equals(s.command)) {
 			VideoSettingsScreen screen = new VideoSettingsScreen(null, mc, mc.options);
 			mc.setScreenAndShow(screen);

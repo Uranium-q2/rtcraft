@@ -56,6 +56,21 @@ processResources {
 	}
 }
 
+// DLSS: native/dlss/build.cmd puts rtcraft_dlss.dll and NVIDIA's nvngx_dlss.dll into build/native. When they are
+// there they are bundled into the jar and extracted at runtime; without them the mod simply has no DLSS option.
+tasks.register("buildDlss", Exec) {
+	group = "build"
+	description = "Builds the DLSS bridge (needs MSVC, the Windows SDK, the DLSS SDK and Vulkan-Headers)"
+	commandLine "cmd", "/c", file("native/dlss/build.cmd").absolutePath
+}
+
+processClientResources {
+	from(layout.buildDirectory.dir("native")) {
+		include "rtcraft_dlss.dll", "nvngx_dlss.dll"
+		into "natives/windows-x64"
+	}
+}
+
 tasks.withType(JavaCompile).configureEach {
 	it.options.release = 25
 }

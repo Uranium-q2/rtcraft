@@ -2,6 +2,7 @@ package dev.rtcraft.client.mixin;
 
 import dev.rtcraft.client.rt.RtContext;
 import dev.rtcraft.client.rt.RtShadows;
+import dev.rtcraft.client.rt.RtUpscale;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
@@ -23,6 +24,7 @@ abstract class LevelRendererMixin {
 		method = "render",
 		at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder;execute", shift = At.Shift.AFTER))
 	private void rtcraft$afterLevel(CallbackInfo ci) {
+		RtUpscale.captureCamera(this.levelRenderState.cameraRenderState);
 		RtShadows shadows = RtContext.shadows();
 		if (shadows == null) return;
 		try {

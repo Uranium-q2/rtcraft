@@ -72,7 +72,16 @@ RTCraft draws), **RT Water**, **Cinematic Look** (bloom, richer colours, warm gl
 **Custom Sky** (colourful sky, round sun and moon, stars, soft clouds instead of the blocky ones), plus a
 **Render Scale** slider: the world is drawn at a lower resolution and sharpened up to the window size, the
 GUI stays sharp. On an RTX 5070 at 1920x1080 with all RT effects: 585 FPS at 100%, 944 FPS at 67%,
-1262 FPS at 50%. They are saved to `config/rtcraft.properties`.
+1262 FPS at 50%. On NVIDIA RTX cards there is also a **DLSS** button (Off, Quality, Balanced, Performance,
+Ultra Perf.): DLSS Super Resolution renders the world at a lower resolution and rebuilds a sharp, anti-aliased
+full-resolution image, which looks much better than the plain Render Scale at the same speed class. When DLSS is
+on, its mode sets the render size and the slider is ignored. **Text Font** swaps the square pixel font for a
+smooth, anti-aliased one: Fira Sans, Varela Round or Lato (all SIL Open Font License 1.1), or Off for the classic
+font. With RT Water on, water has depth (it fades to green-teal within a few blocks), mirror-like ray traced
+reflections and a bright sun glint; under water the view darkens with depth and the sun shines through the waves
+in ray traced light shafts (night vision and conduit power still brighten it as in vanilla). Everything is saved to `config/rtcraft.properties`;
+Smooth Text and the clear water texture used by RT Water are built-in resource packs, so they also show up (and
+can be switched) in the Resource Packs screen.
 
 Advanced settings are JVM flags:
 
@@ -96,6 +105,7 @@ Advanced settings are JVM flags:
 Requires JDK 25.
 
 ```sh
+native\dlss\build.cmd   # optional, Windows: builds the DLSS bridge into build/native (see below)
 ./gradlew build          # jar in build/libs/
 ./gradlew runRtTest      # dev client that joins run/saves/rt-test directly
 ./gradlew runRtCapture   # same, saves before/after and debug screenshots to run/screenshots, then quits

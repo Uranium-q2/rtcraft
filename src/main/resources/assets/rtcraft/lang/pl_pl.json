@@ -1,5 +1,4 @@
 {
-	
 	"options.rtcraft.header": "RTCraft (ray tracing)",
 	"options.rtcraft.enabled": "Grafika RT",
 	"options.rtcraft.enabled.tooltip": "Cienie od słońca i księżyca oraz woda liczone ray tracingiem.",
@@ -10,5 +9,23 @@
 	"options.rtcraft.renderScale": "Skala renderowania",
 	"options.rtcraft.renderScale.tooltip": "Rysuje świat w niższej rozdzielczości i wyostrza go do rozmiaru okna: dużo więcej FPS. Interfejs zostaje ostry. 100% = natywnie.",
 	"options.rtcraft.water": "Woda RT",
-	"options.rtcraft.water.tooltip": "Fale, odbicia liczone ray tracingiem, efekt Fresnela i odblask słońca na wodzie."
+	"options.rtcraft.water.tooltip": "Fale, odbicia liczone ray tracingiem, efekt Fresnela i odblask słońca na wodzie.",
+	"options.rtcraft.dlss": "DLSS",
+	"options.rtcraft.dlss.tooltip": "NVIDIA DLSS Super Resolution: świat rysuje się w niższej rozdzielczości, a AI odtwarza ostry obraz w pełnej rozdzielczości. Wydajność daje najwięcej FPS. Wyłączone = używany jest suwak Skala renderowania.",
+	"options.rtcraft.dlss.unavailable": "DLSS niedostępne: %s. Suwak Skala renderowania nadal działa.",
+	"options.rtcraft.dlss.off": "Wył.",
+	"options.rtcraft.dlss.quality": "Jakość",
+	"options.rtcraft.dlss.balanced": "Zbalansowany",
+	"options.rtcraft.dlss.performance": "Wydajność",
+	"options.rtcraft.dlss.ultraPerformance": "Ultra wyd.",
+	"options.rtcraft.smoothFont": "Czcionka",
+	"pack.rtcraft.smooth_font": "RTCraft: Gładki tekst (Fira Sans)",
+	"pack.rtcraft.clear_water": "RTCraft: Czysta woda",
+	"options.rtcraft.smoothFont.tooltip": "Gładkie, wygładzane czcionki zamiast kwadratowej pikselowej. Fira Sans jest czysta i ostra, Varela Round miękka i zaokrąglona, Lato pogrubiona i szeroka. Wyłączone = klasyczna pikselowa.",
+	"options.rtcraft.font.off": "Pikselowa (wył.)",
+	"options.rtcraft.font.fira": "Fira Sans",
+	"options.rtcraft.font.round": "Varela Round",
+	"options.rtcraft.font.lato": "Lato",
+	"pack.rtcraft.smooth_font_round": "RTCraft: Gładki tekst (Varela Round)",
+	"pack.rtcraft.smooth_font_lato": "RTCraft: Gładki tekst (Lato)"
 }

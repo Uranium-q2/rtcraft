@@ -72,7 +72,17 @@ co rysuje RTCraft), **Woda RT**, **Filmowy wygląd** (bloom, żywsze kolory, cie
 **Własne niebo** (kolorowe niebo, okrągłe słońce i księżyc, gwiazdy, miękkie chmury zamiast kanciastych), oraz
 suwak **Skala renderowania**: świat rysuje się w niższej rozdzielczości i jest wyostrzany do rozmiaru okna,
 interfejs zostaje ostry. Na RTX 5070 w 1920x1080 ze wszystkimi efektami RT: 585 FPS przy 100%, 944 FPS przy 67%,
-1262 FPS przy 50%. Zapisują się w `config/rtcraft.properties`.
+1262 FPS przy 50%. Na kartach NVIDIA RTX jest też przycisk **DLSS** (Wył., Jakość, Zbalansowany, Wydajność,
+Ultra wyd.): DLSS Super Resolution rysuje świat w niższej rozdzielczości i odtwarza ostry, wygładzony obraz w pełnej
+rozdzielczości, który wygląda dużo lepiej niż sama Skala renderowania przy podobnej prędkości. Gdy DLSS jest
+włączone, rozmiar renderowania wynika z jego trybu, a suwak jest pomijany. **Czcionka** zamienia kwadratową
+pikselową czcionkę na gładką, wygładzaną: Fira Sans, Varela Round albo Lato (wszystkie na licencji SIL Open Font
+License 1.1), albo Wył. dla klasycznej. Z Wodą RT woda ma głębię (w kilka bloków przechodzi w zielony turkus),
+lustrzane odbicia liczone promieniami i jasny odblask słońca; pod wodą obraz ciemnieje z głębokością, a słońce
+świeci przez fale smugami światła liczonymi ray tracingiem (noktowizja i moc przewodnika nadal rozjaśniają jak w
+wanilii). Wszystko zapisuje się w
+`config/rtcraft.properties`; Gładki tekst i czysta tekstura wody używana przez Wodę RT to wbudowane paczki zasobów,
+więc widać je też (i można przełączać) w ekranie Paczek zasobów.
 
 Zaawansowane ustawienia to flagi JVM:
 
@@ -98,6 +108,7 @@ Flagi wpisuje się w launcherze: Instalacje → profil → Więcej opcji → Arg
 Wymaga JDK 25.
 
 ```sh
+native\dlss\build.cmd   # opcjonalnie, Windows: buduje most DLSS do build/native (opis niżej)
 ./gradlew build          # plik .jar w build/libs/
 ./gradlew runRtTest      # gra deweloperska, która od razu wchodzi do run/saves/rt-test
 ./gradlew runRtCapture   # to samo, zapisuje zrzuty z RT, bez RT i diagnostyczne do run/screenshots i wychodzi

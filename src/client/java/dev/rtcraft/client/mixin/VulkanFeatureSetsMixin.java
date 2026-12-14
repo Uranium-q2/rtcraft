@@ -10,7 +10,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** Adds the ray query FeatureSet to the optional ones; the game enables it only if the GPU supports it. */
+/** Adds the ray query and DLSS FeatureSets to the optional ones; the game enables each only if the GPU supports it. */
 @Mixin(value = VulkanFeatureSets.class, remap = false)
 public abstract class VulkanFeatureSetsMixin {
 	@Inject(method = "optionalFeatureSets", at = @At("RETURN"))
@@ -20,5 +20,10 @@ public abstract class VulkanFeatureSetsMixin {
 			return;
 		}
 		cir.getReturnValue().add(RtFeatureSets.RAY_QUERY_FEATURESET);
+		FeatureSet dlss = RtFeatureSets.dlssFeatureSet();
+		if (dlss != null) {
+			RTCraftClient.LOG.info("RTCraft DLSS: requesting device extensions {}", dlss.extensions());
+			cir.getReturnValue().add(dlss);
+		}
 	}
 }

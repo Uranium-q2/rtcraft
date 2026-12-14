@@ -139,8 +139,55 @@ dochodzi odblask słońca. Efekt wygasa przy granicy obszaru RT.
 Wszystko, co tworzy graf klatki świata, bierze rozmiar z tego celu, więc teren, moby, przezroczystość,
 przebiegi RT i ręka liczą się w niższej rozdzielczości. Potem `RtUpscale` skaluje kolor do prawdziwego
 głównego celu (bikubiczny Catmull-Rom na 9 próbkach + wyostrzanie zależne od kontrastu), a interfejs rysuje się
-w pełnej rozdzielczości. Gdy działają efekty post (podgląd z oczu moba), świat renderuje się natywnie. W tym
-samym miejscu zostanie wpięty DLSS Super Resolution.
+w pełnej rozdzielczości. Gdy działają efekty post (podgląd z oczu moba), świat renderuje się natywnie. 
+
+## DLSS
+
+Gdy gracz wybierze tryb DLSS, NVIDIA DLSS Super Resolution zastępuje wbudowany skaler:
+
+- **Natywny most:** `native/dlss/rtcraft_dlss.cpp` to małe API w C nad NGX dla Vulkana, statycznie linkowane z
+  `nvsdk_ngx_s.lib`. Java wywołuje je przez FFM (`Dlss.java`), bez JNI. `native/dlss/build.cmd` (albo
+  `gradlew buildDlss`) wymaga MSVC, Windows SDK, Vulkan-Headers i DLSS SDK, które leży poza repozytorium (licencja
+  nie pozwala publikować go w źródłach). Obie biblioteki DLL trafiają do `build/native`, są pakowane do jara w
+  `natives/windows-x64` i rozpakowywane w czasie gry do `.minecraft/rtcraft/natives`. Jar zbudowany bez nich po
+  prostu nie ma opcji DLSS.
+- **Rozszerzenia urządzenia:** NGX podaje potrzebne rozszerzenia; dodajemy je jako opcjonalny FeatureSet, więc gra
+  włącza je tylko, gdy karta je obsługuje. NGX startuje zaraz po utworzeniu urządzenia i jest zamykany przed jego
+  zniszczeniem.
+- **Co klatkę:** rozmiar renderowania pochodzi z optymalnych ustawień NGX dla trybu. Projekcja świata dostaje
+  przesunięcie podpikselowe z ciągu Haltona (2, 3). Po narysowaniu świata przebieg obliczeniowy zapisuje wektory
+  ruchu kamery z głębi w niskiej rozdzielczości (reprojekcja macierzami bez przesunięcia z tej i poprzedniej
+  klatki; ręka jest traktowana jako nieruchoma). Potem DLSS dostaje kolor, odwróconą głębię i wektory ruchu,
+  zapisuje obraz w pełnej rozdzielczości, a ten jest kopiowany do głównego celu przed rysowaniem interfejsu.
+  Historia jest zerowana po teleportacji i zmianie rozmiaru. Każdy błąd NGX wyłącza DLSS do końca sesji i wraca do
+  wbudowanego skalera.
+
+## Wbudowane paczki
+
+`RtPacks` rejestruje przez `ResourceLoader.registerBuiltinPack` z Fabric API dwie paczki zasobów zapisane w jarze
+(`src/client/resources/resourcepacks`), obie domyślnie włączone:
+
+- `smooth_font`, `smooth_font_round`, `smooth_font_lato` podmieniają `minecraft:font/default` na czcionkę TrueType
+  (Fira Sans Medium, Varela Round, Lato Bold; z nadpróbkowaniem) przed waniliowymi czcionkami bitmapowymi, które
+  zostają jako zapas dla brakujących znaków. Opcja Czcionka trzyma wybraną dokładnie jedną z nich (albo żadną).
+- `clear_water` podmienia tekstury wody na jednolitą jasnoszarą o przezroczystości 0.35. To usuwa wzór pasków
+  wszędzie, a shader wody RT odejmuje dokładnie tę znaną warstwę (zabarwioną domyślnym kolorem wody), zanim
+  doda własne pochłanianie, odbicia i odblaski. Przełącznik Woda RT włącza i wyłącza tę paczkę razem z sobą.
+
+## Pod wodą
+
+Gdy kamera jest w wodzie (`CameraRenderState.fogType`), Java znajduje powierzchnię nad nią i przekazuje ją razem z
+flagą noktowizji (noktowizja albo moc przewodnika pod wodą). RESOLVE przyciemnia każdy piksel według głębokości pod
+powierzchnią, wtapia widok w zielono-turkusową toń i robi 12 kroków wzdłuż promienia widzenia; z każdego kroku leci
+ray query do słońca aż do powierzchni, a oświetlone kroki dodają światło modulowane ruchomym szumem w miejscu, gdzie
+promień słońca wychodzi z wody, co daje przesuwające się smugi światła. `WaterFogEnvironmentMixin` odsuwa daleko
+gęstą niebieską mgłę wanilii, gdy działa woda RT.
+
+## Obejście JIT
+
+Kompilator C2 w JDK 25 wywraca się, gdy rekompiluje `GameRenderer.renderLevel` z naszymi hakami (widziane przy
+zamykaniu z włączonym DLSS). `JitWorkaround` przy starcie dodaje dyrektywę kompilatora, która wyłącza z C2 tylko tę
+jedną metodę; `-Drtcraft.noJitWorkaround=true` pomija obejście.
 
 ## Ustawienia
 

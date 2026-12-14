@@ -43,7 +43,7 @@ public final class RtShadows implements AutoCloseable {
 	/** 0 = normal, 1 = shadow mask, 2 = normals, 3 = shadow strength (daylight x sky exposure). */
 	private static volatile int debug = Integer.getInteger("rtcraft.debug", 0);
 
-	private static final int PUSH_BYTES = 208;
+	private static final int PUSH_BYTES = 224;
 	private static final long START = System.nanoTime();
 
 	public static void setEnabled(boolean on) { enabled = on; }
@@ -76,6 +76,7 @@ public final class RtShadows implements AutoCloseable {
 			vec4 extra2;      // x: 1 when the light is the sun (0 for the moon), y: custom sky on, z: light grid valid, w: block light shadow strength
 			vec4 sunDir;      // xyz: direction towards the sun (also below the horizon), w: camera world Y
 			vec4 world;       // x, y: camera world X/Z (wrapped), z: render distance in blocks, w: rain brightness
+			vec4 uw;          // x: camera under water, y: world Y of that water's surface, z: night vision 0..1, w: unused
 		} pc;
 
 		const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -368,7 +369,7 @@ public final class RtShadows implements AutoCloseable {
 			vec2 g = vec2(0.0);
 			for (int i = 0; i < 6; i++) {
 				vec2 k = W[i].xy * (6.2831853 / 16.0);
-				float slope = 0.045 / (1.0 + float(i) * 0.35); // gentle: glassy water
+				float slope = 0.055 / (1.0 + float(i) * 0.35); // gentle ripples: reflections stay mirror-like
 				g += normalize(k) * cos(dot(k, x) + W[i].z * t) * slope;
 			}
 			return normalize(vec3(-g.x, 1.0, -g.y));
@@ -404,6 +405,51 @@ public final class RtShadows implements AutoCloseable {
 			return mix(horizon, s, smoothstep(0.0, 0.45, d.y));
 		}
 
+		// Camera under water: light fades with depth, the view fades into dark green-teal water, and sunlight
+		// coming through the waves forms ray traced shafts (each step checks if the sun reaches it through the
+		// blocks above). Night vision and conduit power keep it bright, as in vanilla.
+		vec3 underwater(vec3 c, vec3 P, bool skyPix, ivec2 p) {
+			float nv = pc.uw.z;
+			float surf = pc.uw.y;
+			float camY = pc.sunDir.w;
+			float camDepth = max(surf - camY, 0.0);
+			float dist = skyPix ? 72.0 : length(P);
+			vec3 V = skyPix ? viewDir(p) : P / max(dist, 1e-3);
+			float day = clamp(dot(pc.sky.rgb, vec3(0.3, 0.5, 0.2)) * 1.3, 0.06, 1.0);
+			float pointY = camY + V.y * dist;
+			float lightAt = mix(exp(-0.03 * max(surf - pointY, 0.0)), 1.0, nv);
+			vec3 ext = vec3(0.22, 0.065, 0.06) * mix(1.0, 0.45, nv);
+			vec3 T = exp(-ext * dist);
+			vec3 fogCol = vec3(0.08, 0.34, 0.36) * day * mix(exp(-0.04 * camDepth), 1.0, nv) * mix(1.0, 1.6, nv);
+			vec3 res = c * lightAt * T + fogCol * (1.0 - T);
+
+			if (pc.light.y > 0.05 && pc.params.x > 0.0) {
+				const int STEPS = 12;
+				float maxT = min(dist, 40.0);
+				float jit = hash2(vec2(p) + vec2(3.0, 11.0));
+				float acc = 0.0;
+				for (int i = 0; i < STEPS; i++) {
+					float tt = (float(i) + jit) / float(STEPS) * maxT;
+					vec3 x = V * tt;
+					float wy = camY + x.y;
+					if (wy > surf) break;
+					float toSurf = (surf - wy) / pc.light.y;
+					vec3 xr = x + pc.cam.xyz;
+					rayQueryEXT q;
+					rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF, xr, 0.02, pc.light.xyz, toSurf);
+					while (rayQueryProceedEXT(q)) {}
+					if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) continue;
+					vec2 exitXZ = pc.world.xy + x.xz + pc.light.xz * toSurf;
+					float shaft = smoothstep(0.3, 0.85, vnoise(exitXZ * 0.42 + vec2(pc.sky.w * 0.21, pc.sky.w * 0.13)));
+					acc += shaft * exp(-0.09 * tt - 0.035 * toSurf);
+				}
+				acc *= maxT / float(STEPS);
+				float phase = 0.35 + 1.8 * pow(max(dot(V, pc.light.xyz), 0.0), 4.0);
+				res += sunColor() * vec3(0.6, 0.95, 0.9) * acc * phase * 0.13 * pc.params.x;
+			}
+			return res;
+		}
+
 		// P: water surface point, Pb: the bottom seen through it (both camera-relative)
 		vec3 waterShade(ivec2 p, vec3 shadedBottom, vec3 P, vec3 rel, vec3 Pb, float shadow, float k) {
 			vec3 V = normalize(P);
@@ -414,17 +460,18 @@ public final class RtShadows implements AutoCloseable {
 			if (Rd.y < 0.02) Rd = normalize(vec3(Rd.x, 0.02, Rd.z));
 			float cosT = clamp(dot(-V, N), 0.0, 1.0);
 			// glassy water reflects a little even when looked at from above
-			float F = 0.06 + 0.94 * pow(1.0 - cosT, 5.0);
+			// stylised Fresnel: a clear mirror at low angles, still reflective looking down
+			float F = 0.28 + 0.72 * pow(1.0 - cosT, 3.0);
 
-			// Refraction + clear glass look: gather the bottom from a small disc around the wave-shifted point.
-			// Averaging washes out the stripes of the vanilla water texture; only samples that are also under
+			// Refraction: gather the bottom from a small disc around the wave-shifted point (the clear_water pack
+			// has no texture pattern, so this only softens the bottom a little). Only samples that are also under
 			// water are used, so the shore does not bleed in.
 			float surf = rel.y;
 			float depthV = max(length(Pb) - dist, 0.0);
 			vec3 raw = texelFetch(colorTex, p, 0).rgb;
 			vec3 shadeMul = shadedBottom / max(raw, vec3(0.02)); // this pixel's shadow/AO shading
 			vec2 centre = vec2(p) + N.xz * min(depthV, 3.0) * 55.0 / (1.0 + dist * 0.12);
-			float radius = clamp(120.0 / (1.0 + dist), 3.0, 9.0);
+			float radius = clamp(40.0 / (1.0 + dist), 1.5, 4.0);
 			vec3 acc = vec3(0.0);
 			float accW = 0.0, accD = 0.0;
 			for (int i = 0; i < 8; i++) {
@@ -440,14 +487,19 @@ public final class RtShadows implements AutoCloseable {
 			}
 			vec3 seen = accW > 0.0 ? acc / accW : raw;
 			if (accW > 0.0) depthV = accD / accW;
-			// undo part of the vanilla blue water layer so the bottom reads clearer
-			const vec3 VANILLA_WATER = vec3(0.12, 0.26, 0.52);
-			seen = clamp((seen - 0.25 * VANILLA_WATER) / 0.75, 0.0, 1.0);
-			vec3 bottom = seen * shadeMul;
-			// absorption: red fades first, deep water turns into a teal lit by the sky
+			// remove the water layer the game blended on top: the clear_water pack draws a flat 0.85 grey at
+			// alpha 0.35, tinted by the biome water colour (default #3F76E4)
+			const float WATER_A = 0.35;
+			const vec3 WATER_C = 0.85 * vec3(0.247, 0.463, 0.894);
+			seen = clamp((seen - WATER_A * WATER_C) / (1.0 - WATER_A), 0.0, 1.0);
+			vec3 bottom = seen * shadeMul * vec3(0.84, 0.95, 0.93); // a faint green-teal filter, even in shallow water
+			// absorption: clear near the shore, deep water fades to a dark green-teal (not a saturated blue)
 			float day = clamp(dot(pc.sky.rgb, vec3(0.3, 0.5, 0.2)) * 1.3, 0.06, 1.0);
-			vec3 deep = vec3(0.02, 0.13, 0.19) * day;
-			vec3 trans = exp(-vec3(0.24, 0.075, 0.05) * depthV);
+			// in-scattering: sunlit water is a milky green-teal of its own, not just a filter over the bottom
+			float sunlit = (1.0 - shadow * k) * pc.params.x;
+			vec3 deep = vec3(0.03, 0.12, 0.15) * day + vec3(0.03, 0.12, 0.11) * sunlit;
+			// strong, Minecraft-scaled absorption: 1 block is clearly tinted, 3+ blocks fade to the water's own colour
+			vec3 trans = exp(-vec3(1.1, 0.5, 0.42) * (depthV + 0.9));
 			vec3 base = clamp(bottom, 0.0, 1.0) * trans + deep * (1.0 - trans);
 
 			vec3 refl = skyReflection(Rd);
@@ -472,12 +524,15 @@ public final class RtShadows implements AutoCloseable {
 				}
 				refl = mix(refl, skyReflection(Rd), smoothstep(60.0, 160.0, t)); // distant hits fade into the sky
 			}
+			// water in a shadow (tree, cliff) is darker: less light scattered back out of it
+			base *= mix(1.0, 0.6, shadow * k);
 			vec3 c = mix(base, refl, F);
 			float R = pc.params.y;
 			vec2 h = abs(rel.xz - 8.0);
 			float edge = 1.0 - smoothstep(R - 24.0, R - 2.0, max(h.x, h.y)); // fade out at the edge of the traced area
 			// sun glint on the waves, blocked where the water is in shadow
-			float sun = pow(max(dot(Rd, pc.light.xyz), 0.0), 600.0) * 10.0 + pow(max(dot(Rd, pc.light.xyz), 0.0), 40.0) * 0.4;
+			float RdL = max(dot(Rd, pc.light.xyz), 0.0);
+			float sun = pow(RdL, 350.0) * 40.0 + pow(RdL, 28.0) * 1.4 + pow(RdL, 6.0) * 0.12;
 			c += sun * pc.params.x * (1.0 - shadow) * sunColor();
 			return mix(shadedBottom, c, edge);
 		}
@@ -493,8 +548,11 @@ public final class RtShadows implements AutoCloseable {
 			vec4 c = imageLoad(maskImg, p);
 			float k = c.g;
 			bool skyOn = pc.extra2.y > 0.5 && debug == 0;
+			bool under = pc.uw.x > 0.5 && debug == 0;
 			if (d0 <= 0.0) {
-				imageStore(outImg, p, debug != 0 ? vec4(1.0) : skyOn ? vec4(customSky(p), col.a) : col);
+				vec4 sc = debug != 0 ? vec4(1.0) : (skyOn && !under) ? vec4(customSky(p), col.a) : col;
+				if (under) sc.rgb = underwater(sc.rgb, vec3(0.0), true, p);
+				imageStore(outImg, p, sc);
 				return;
 			}
 			vec3 n0 = octDecode(c.ba);
@@ -576,7 +634,7 @@ public final class RtShadows implements AutoCloseable {
 				float bw = clamp(tW * 1.5, 0.0, 1.0) * (1.0 - k);
 				if (debug == 0 && bw > 0.0) {
 					result *= mix(vec3(1.0), tTint * 1.18, 0.55 * bw * (1.0 - tShade));
-					result *= mix(1.0, 0.38, tShade * bw * pc.extra2.w);
+					result *= mix(1.0, 0.38, tShade * bw * pc.extra2.w * (1.0 - 0.75 * pc.uw.z));
 				}
 			}
 			if (water) result = waterShade(p, result, Pw, Pw + pc.cam.xyz, P, shadow, k);
@@ -587,6 +645,10 @@ public final class RtShadows implements AutoCloseable {
 			float VdL = max(dot(Pv / max(dist, 1e-3), pc.light.xyz), 0.0);
 			float glow = (1.0 - exp(-dist / 140.0)) * (pow(VdL, 5.0) * 0.45 + 0.02) * pc.params.x * pc.extra.w * pc.extra2.x;
 			result = mix(result, sunColor() * mix(0.9, 1.0, pc.light.y), clamp(glow, 0.0, 0.6));
+			if (under) {
+				imageStore(outImg, p, vec4(underwater(result, P, false, p), col.a));
+				return;
+			}
 			if (skyOn) {
 				// blend the far terrain into our horizon instead of vanilla's fog colour
 				float fogF = smoothstep(pc.world.z * 0.55, pc.world.z * 0.98, length(Pv.xz));
@@ -786,6 +848,30 @@ public final class RtShadows implements AutoCloseable {
 			&& RtContext.world() != null && RtContext.world().tlas() != 0;
 	}
 
+	/** World Y of the water surface above the camera when the camera is in water, else NaN. */
+	private static float waterSurfaceAbove(CameraRenderState cam) {
+		if (cam.fogType != net.minecraft.world.level.material.FogType.WATER) return Float.NaN;
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.level == null) return Float.NaN;
+		net.minecraft.core.BlockPos.MutableBlockPos pos = cam.blockPos.mutable();
+		int top = Integer.MIN_VALUE;
+		for (int i = 0; i < 96; i++) {
+			if (!mc.level.getFluidState(pos).is(net.minecraft.tags.FluidTags.WATER)) break;
+			top = pos.getY();
+			pos.move(0, 1, 0);
+		}
+		return top == Integer.MIN_VALUE ? (float) cam.pos.y + 1f : top + 0.889f;
+	}
+
+	/** 1 with night vision (or conduit power under water), like vanilla's brightening. */
+	private static float nightVision() {
+		Minecraft mc = Minecraft.getInstance();
+		if (mc.player == null) return 0f;
+		if (mc.player.hasEffect(net.minecraft.world.effect.MobEffects.NIGHT_VISION)) return 1f;
+		if (mc.player.hasEffect(net.minecraft.world.effect.MobEffects.CONDUIT_POWER) && mc.player.isUnderWater()) return 1f;
+		return 0f;
+	}
+
 	/** Records the shadow passes into the game's command stream. Called on the render thread after the level frame graph ran. */
 	public void render(RenderTarget main, CameraRenderState cam, SkyRenderState sky) {
 		if (!enabled || !RtConfig.enabled() || !this.haveProjection || IrisCheck.shaderPackInUse()) return;
@@ -904,6 +990,9 @@ public final class RtShadows implements AutoCloseable {
 				.putFloat(188, (float) cam.pos.y);
 			push.putFloat(192, (float) (cam.pos.x % 100000.0)).putFloat(196, (float) (cam.pos.z % 100000.0))
 				.putFloat(200, Minecraft.getInstance().options.getEffectiveRenderDistance() * 16f).putFloat(204, rain);
+			float surface = waterSurfaceAbove(cam);
+			push.putFloat(208, Float.isNaN(surface) ? 0f : 1f).putFloat(212, Float.isNaN(surface) ? 0f : surface)
+				.putFloat(216, nightVision()).putFloat(220, 0f);
 
 			vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipeLayout, 0, stack.longs(set), null);
 			vkCmdPushConstants(cb, this.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
