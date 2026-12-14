@@ -102,6 +102,56 @@ public final class GpuAlloc implements AutoCloseable {
 		}
 	}
 
+	/** A 2D device-local image with one view. */
+	public final class Img {
+		public final long image, allocation, view;
+		public final int width, height, format;
+
+		Img(long image, long allocation, long view, int width, int height, int format) {
+			this.image = image;
+			this.allocation = allocation;
+			this.view = view;
+			this.width = width;
+			this.height = height;
+			this.format = format;
+		}
+
+		public void free() {
+			vkDestroyImageView(GpuAlloc.this.device, this.view, null);
+			vmaDestroyImage(GpuAlloc.this.allocator, this.image, this.allocation);
+			GpuAlloc.this.liveBytes -= (long) this.width * this.height * 4;
+		}
+	}
+
+	public Img createImage(int width, int height, int format, int usage) {
+		try (MemoryStack stack = MemoryStack.stackPush()) {
+			org.lwjgl.vulkan.VkImageCreateInfo ici = org.lwjgl.vulkan.VkImageCreateInfo.calloc(stack).sType$Default()
+				.imageType(VK_IMAGE_TYPE_2D)
+				.format(format)
+				.mipLevels(1)
+				.arrayLayers(1)
+				.samples(VK_SAMPLE_COUNT_1_BIT)
+				.tiling(VK_IMAGE_TILING_OPTIMAL)
+				.usage(usage)
+				.sharingMode(VK_SHARING_MODE_EXCLUSIVE)
+				.initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+			ici.extent().set(width, height, 1);
+			VmaAllocationCreateInfo aci = VmaAllocationCreateInfo.calloc(stack).usage(VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+			LongBuffer pImage = stack.mallocLong(1);
+			PointerBuffer pAlloc = stack.mallocPointer(1);
+			check(vmaCreateImage(this.allocator, ici, aci, pImage, pAlloc, null), "vmaCreateImage");
+			org.lwjgl.vulkan.VkImageViewCreateInfo vci = org.lwjgl.vulkan.VkImageViewCreateInfo.calloc(stack).sType$Default()
+				.image(pImage.get(0))
+				.viewType(VK_IMAGE_VIEW_TYPE_2D)
+				.format(format);
+			vci.subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1);
+			LongBuffer pView = stack.mallocLong(1);
+			check(vkCreateImageView(this.device, vci, null, pView), "vkCreateImageView");
+			this.liveBytes += (long) width * height * 4;
+			return new Img(pImage.get(0), pAlloc.get(0), pView.get(0), width, height, format);
+		}
+	}
+
 	public long liveBytes() {
 		return this.liveBytes;
 	}

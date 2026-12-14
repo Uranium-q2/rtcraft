@@ -25,6 +25,7 @@ public final class RTCraftClient implements ClientModInitializer {
 			if (w != null) w.onChunkUnload(level, chunk);
 		});
 		ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+			if (DevCapture.ON) DevCapture.tick(mc);
 			WorldAccel w = RtContext.world();
 			if (w == null) return;
 			try {

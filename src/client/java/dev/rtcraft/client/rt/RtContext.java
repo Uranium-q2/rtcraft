@@ -30,11 +30,13 @@ public final class RtContext {
 			available = RtSelfTest.run(vulkanDevice);
 			if (available) {
 				world = new WorldAccel(vulkanDevice);
+				shadows = new RtShadows(vulkanDevice);
 			}
 		} catch (Throwable t) {
 			RTCraftClient.LOG.error("Ray tracing init crashed, RT disabled", t);
 			available = false;
 			world = null;
+			shadows = null;
 		}
 	}
 
@@ -52,12 +54,33 @@ public final class RtContext {
 		RTCraftClient.LOG.error("Ray tracing failed in {}, disabling RT for this session", where, t);
 		available = false;
 		world = null;
+		shadows = null;
 	}
 
 	private static WorldAccel world;
 
 	public static VulkanDevice device() {
 		return device;
+	}
+
+	/**
+	 * Destroys GPU objects only after every game frame submitted so far has finished on the GPU
+	 * (the game's frames may still be tracing against them).
+	 */
+	public static void defer(Runnable destroy) {
+		VulkanDevice d = device;
+		if (d == null) {
+			destroy.run();
+			return;
+		}
+		d.createCommandEncoder().queueForDestroy(destroy::run);
+	}
+
+	private static RtShadows shadows;
+
+	/** Ray traced sun shadows pass, or null when RT is unavailable. */
+	public static RtShadows shadows() {
+		return available ? shadows : null;
 	}
 
 	private RtContext() {}

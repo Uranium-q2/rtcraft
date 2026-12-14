@@ -21,6 +21,10 @@ Cały kod działa po stronie klienta i jest w `src/client/java/dev/rtcraft/clien
 | `rt/GpuAlloc.java` | Alokator VMA z adresami buforów w pamięci GPU; bufory `DEVICE` / `UPLOAD` / `READBACK`. |
 | `rt/VkMem.java` | Prosty pomocnik do buforów Vulkan (używany przez test na starcie) i `check()` dla `VkResult`. |
 | `rt/ShaderCompiler.java` | GLSL → SPIR-V 1.4 przez bibliotekę shaderc dołączoną do Minecrafta. |
+| `rt/RtShadows.java` | Przebieg cieni RT od słońca i księżyca na głównym obrazie. |
+| `mixin/LevelRendererMixin.java` | Uruchamia przebieg cieni po grafie klatki świata. |
+| `mixin/GameRendererMixin.java` | Przechwytuje macierz projekcji świata. |
+| `DevCapture.java` | Pomocnik `runRtCapture`: zrzuty z RT, bez RT i diagnostyczne. |
 
 ## Podpięcie pod backend renderpearl
 
@@ -74,15 +78,34 @@ na podstawie `VkDeviceCreateInfo`, więc `vkDevice.getCapabilities()` widzi doda
   do końca sesji, a gra działa dalej.
 - `./gradlew runRtTest` wchodzi od razu do `run/saves/rt-test`. Wrzuć tam dowolny świat do testów.
 
-## Dalej: cienie z ray tracingu (etap 3)
+## Cienie z ray tracingu (etap 3)
 
-Plan pierwszego widocznego efektu:
+`LevelRendererMixin` wywołuje `RtShadows.render()` zaraz po tym, jak `LevelRenderer.render` wykona swój graf
+klatki, więc główny obraz zawiera gotowy świat (niebo, teren, moby, przezroczyste elementy), ale jeszcze nie
+rękę i interfejs. `GameRendererMixin` przechwytuje dokładną macierz projekcji świata, razem z bujaniem kamery.
 
-1. Znaleźć miejsce w klatce renderpearl, w którym kończy się rysowanie świata (główny obraz i bufor
-   głębi jako `VulkanGpuTexture`), i dostać ich uchwyty `VkImage` / `VkImageView`.
-2. Po nieprzezroczystej geometrii świata uruchomić shader obliczeniowy: odtworzyć pozycję każdego
-   piksela w świecie z głębi i odwrotnej macierzy widoku i projekcji, wypuścić jeden promień w stronę
-   słońca i przyciemnić piksel, jeśli promień w coś trafi.
-3. Utrzymać TLAS przez całą klatkę (dwa bufory na zmianę, bo przebudowa co tick i rysowanie klatek
-   działają z różną częstotliwością).
-4. Dodać opcję wyłączenia efektu i liczenia w połowie rozdzielczości.
+1. **Wejście.** Kolor (RGBA8) i głębia (D32, odwrócona: 0 to daleko) głównego obrazu to obiekty
+   `VulkanGpuTexture`, które renderpearl trzyma w układzie `VK_IMAGE_LAYOUT_GENERAL`. Można je próbkować
+   i kopiować, ale nie zapisywać z shadera, więc przebieg czyta je przez samplery i pisze do własnego obrazu.
+2. **Kolejność poleceń.** Przebieg nagrywa tymczasowy bufor poleceń z `VulkanCommandEncoder` gry i oddaje go
+   przez `execute()`, więc wykonuje się w kolejności, wewnątrz wysyłki klatki samej gry. Globalne bariery
+   pamięci przed i po porządkują go względem pracy gry i budowy TLAS w ticku.
+3. **Shader.** Dla każdego piksela: pozycja w świecie z głębi i odwrotnej macierzy widoku i projekcji,
+   kierunek powierzchni z głębi sąsiadów (dociągany do osi bloków, gdy jest blisko), potem `shadowRays`
+   promieni w stożku wokół kierunku światła (słońce, a w nocy księżyc, tak jak w `SkyRenderer`). Tylne
+   ściany też strzelają promieniami, więc pełny blok zacienia swoją drugą stronę, a trawa i moby, których
+   nie ma w TLAS, zostają oświetlone.
+4. **Ekspozycja na niebo.** `WorldAccel` trzyma mapę wysokości najwyższego bloku „dachu” w każdej kolumnie
+   (liście pomijane). Piksele kilka bloków pod nią nie dostają cienia od słońca: oświetlenie nieba w vanilla
+   już je przyciemnia, a światła pochodni słońce nie może zasłaniać.
+5. **Wynik.** Kolor w cieniu jest mnożony przez chłodny odcień, kolor w słońcu przez lekko ciepły, potem
+   obraz roboczy jest kopiowany z powrotem do głównego obrazu.
+6. **Czas życia obiektów.** Zestawy deskryptorów, podmienione obrazy, usunięte BLAS-y i stare bufory TLAS są
+   niszczone przez `queueForDestroy` enkodera gry, czyli dopiero po zakończeniu każdej klatki, która mogła
+   ich jeszcze używać.
+
+## Dalej: AO i odbicia (etap 4)
+
+- Krótkie promienie AO z tych samych pozycji, uśredniane przez kilka klatek.
+- Odbicia na wodzie: wykrycie pikseli wody (maska wody gry), promień odbicia i kolor trafienia z tabeli
+  kolorów bloków dla każdej sekcji.
