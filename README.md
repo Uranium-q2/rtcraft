@@ -13,7 +13,7 @@ Client-side only. Works on servers like any other rendering mod.
 > **Status:** early development, but already a full built-in shader: ray traced shadows, ambient
 > occlusion, one-bounce global illumination, coloured light from torches, lanterns and other light blocks
 > (and from the one in your hand), dark caves, sun rays, mirror-like water, under-water light shafts and
-> caustics, custom sky with moon phases, LabPBR materials from resource packs, wet surfaces in rain, bloom and
+> custom sky with moon phases, LabPBR materials from resource packs, wet surfaces in rain, bloom and
 > DLSS (verified on an RTX 5070). No shader pack and no Iris needed. See the roadmap below.
 
 ## How it works

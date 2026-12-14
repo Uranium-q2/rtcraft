@@ -55,7 +55,7 @@ giStrength = 2.0
 | `underwaterFog` | `0.08, 0.34, 0.36` | Kolor toni, gdy kamera jest pod wodą |
 | `sunShafts` | `1.0` | Siła smug słońca w powietrzu (0 = brak) |
 | `haze` | `0.12` | Perspektywa powietrzna: jak mocno daleki teren blaknie w jasnej mgiełce |
-| `caustics` | `1.0` | Siła kaustyk pod wodą (0 = brak) |
+| `caustics` | `0.0` | Siła kaustyk pod wodą (0 = brak) |
 | `caveDarkness` | `0.55` | O ile ciemniejsze są jaskinie i pomieszczenia pod dachem z dala od światła (0 = jak w vanilli) |
 | `blockLight` | `1.0` | Siła kolorowej poświaty od pochodni, latarni i światła trzymanego w ręce |
 | `indoorSun` | `1.8` | Jasność słońca wpadającego przez okna i otwory (0 = wyłączone) |

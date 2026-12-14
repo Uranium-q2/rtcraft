@@ -206,7 +206,7 @@ public final class RtShadows implements AutoCloseable {
 		#define RT_HAZE 0.12
 		#endif
 		#ifndef RT_CAUSTICS
-		#define RT_CAUSTICS 1.0
+		#define RT_CAUSTICS 0.0
 		#endif
 		""";
 

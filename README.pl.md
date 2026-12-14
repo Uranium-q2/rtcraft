@@ -13,7 +13,7 @@ Działa tylko po stronie klienta. Na serwerach działa jak każdy inny mod grafi
 > **Stan:** wczesna faza, ale to już pełny wbudowany shader: cienie, ambient occlusion i globalne
 > oświetlenie (jedno odbicie) liczone ray tracingiem, kolorowe światło pochodni, latarni i innych świecących
 > bloków (także tego trzymanego w ręce), ciemne jaskinie, promienie słońca, woda jak lustro, promienie i
-> kaustyki pod wodą, własne niebo z fazami księżyca, materiały LabPBR z resource packów, mokre powierzchnie
+> własne niebo z fazami księżyca, materiały LabPBR z resource packów, mokre powierzchnie
 > w deszczu, bloom i DLSS (sprawdzone na RTX 5070). Nie trzeba shader packa ani Iris. Plan prac jest niżej.
 
 ## Jak to działa

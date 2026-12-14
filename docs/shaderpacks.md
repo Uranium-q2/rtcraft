@@ -55,7 +55,7 @@ giStrength = 2.0
 | `underwaterFog` | `0.08, 0.34, 0.36` | Colour of the haze when the camera is under water |
 | `sunShafts` | `1.0` | Strength of the sun shafts in the air (0 = none) |
 | `haze` | `0.12` | Aerial perspective: how much distant terrain fades into bright haze |
-| `caustics` | `1.0` | Strength of the water caustics (0 = none) |
+| `caustics` | `0.0` | Strength of the water caustics (0 = none) |
 | `caveDarkness` | `0.55` | How much darker caves and roofed rooms get away from light sources (0 = vanilla) |
 | `blockLight` | `1.0` | Strength of the coloured glow from torches, lanterns and the light held in hand |
 | `indoorSun` | `1.8` | Brightness of sunlight that comes in through windows and openings (0 = off) |
