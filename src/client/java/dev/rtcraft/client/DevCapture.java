@@ -64,6 +64,8 @@ final class DevCapture {
 		SHOTS.add(new Shot("rtcraft-o-sunrays-day", "tp @p 11.5 80 -30.5 90 -38", true, 0));
 		SHOTS.add(new Shot("rtcraft-o-sunrays-trees", "time set 11000", true, 0));
 		SHOTS.add(new Shot("rtcraft-o-sunrays-trees", "tp @p -6.5 66 -27.5 90 -14", true, 0));
+		SHOTS.add(new Shot("rtcraft-o-sunrays-behind", "time set 11500", true, 0));
+		SHOTS.add(new Shot("rtcraft-o-sunrays-behind", "tp @p -12.5 64 -29.5 90 -8", true, 0));
 		SHOTS.add(new Shot("rtcraft-o-shafts-morning", "time set 300", true, 0));
 		SHOTS.add(new Shot("rtcraft-o-shafts-morning", "tp @p -20.5 80 -40.5 -90 -6", true, 0));
 		// coloured lights in a dark stone hall, torch in hand

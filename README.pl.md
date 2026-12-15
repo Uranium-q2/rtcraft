@@ -66,7 +66,7 @@ paczka poleceń, więc gra nigdy nie czeka na ray tracing.
 | 8 | Oświetlenie jak w renderach path tracing: własny kolor światła każdego bloku (pochodnia, dusza, miedź, redstone, ametyst, sculk, froglighty...), światło z przedmiotu w ręce z cieniami RT, ciemne jaskinie i wnętrza, wolumetryczne promienie słońca, słońce wpadające przez okna do wnętrz, kolorowe światło przez witraże, księżyc z fazami, słabe cienie od księżyca | zrobione |
 | 9 | Materiały LabPBR z resource packów: mapy normalnych, gładkość/metal, świecenie, odbicia nieba i odblaski od słońca, pochodni i światła w ręce; mokre, błyszczące powierzchnie w deszczu | zrobione (pełne bloki) |
 | 9b | Niepełne bloki (półbloki, schody, płoty, murki, drzwi, kraty, skrzynie) i bloki z innych modów w geometrii RT; czysty widok przez szkło i pod wodą | zrobione |
-| 9c | Promienie wokół słońca w dzień, urywane przez to, co stoi przed słońcem; odbicia rzeczy spoza ekranu z teksturą i światłem | zrobione |
+| 9c | Miękka łuna wokół słońca w dzień i smugi światła zza drzew i budynków, które je zasłaniają; odbicia rzeczy spoza ekranu z teksturą i światłem | zrobione |
 | 9d | Moby i gracze (także twoja postać) w RT: cienie oraz odbicia w szkle, lodzie i wodzie, także spoza ekranu | zrobione |
 | 10 | Akumulacja w czasie dla GI i promieni pod wodą, budowanie sekcji w osobnym wątku | w planach |
 

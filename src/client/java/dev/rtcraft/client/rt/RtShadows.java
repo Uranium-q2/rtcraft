@@ -1080,6 +1080,21 @@ public final class RtShadows implements AutoCloseable {
 			}
 			float day = dayLevel(), nv = pc.uw.z;
 			float open = 1.0 - enclosure(h + n * 0.5);
+			float bounce = 0.0;
+			if (n.y < -0.5) {
+				// the underside of a pier or a bridge has no sky above it, but daylight comes in from the sides and off
+				// the water or ground below
+				float sides = 0.0;
+				for (int i = 0; i < 8; i++) {
+					float an = float(i) * 0.7854 + 0.39;
+					rayQueryEXT q;
+					rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01, h + n * 0.3, 0.0, vec3(cos(an), 0.0, sin(an)), 24.0);
+					while (rayQueryProceedEXT(q)) {}
+					if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) sides += 0.125;
+				}
+				open = max(open, sides * 0.9);
+				bounce = sides * day;
+			}
 			float side = n.y > 0.5 ? 1.0 : n.y < -0.5 ? 0.5 : abs(n.x) > 0.5 ? 0.65 : 0.82; // the game's fixed side shading
 			vec3 skyL = vec3(mix(0.2, 1.0, open) * mix(0.16, 1.0, day));
 			float nl = dot(n, pc.light.xyz);
@@ -1093,6 +1108,7 @@ public final class RtShadows implements AutoCloseable {
 			}
 			skyL *= mix(mix(vec3(1.0), RT_SHADOW_TINT, pc.params.x), mix(vec3(1.0), sunColor() * 1.12, 0.75), sun);
 			vec3 light = max(skyL, vec3(max(0.03, 0.8 * nv))) * side;
+			light = max(light, vec3(0.72, 0.82, 0.90) * bounce);
 			if (open * day < 0.8) {
 				float shade, reach;
 				vec3 tint, ldir;
@@ -1601,8 +1617,10 @@ public final class RtShadows implements AutoCloseable {
 	 * Written into bloomB, which is free once the bloom blur is done.
 	 */
 	private static final String SHAFTS = COMMON + """
-		// Rays fanning out from the sun when looking towards it. Their pattern hangs on the sky around the sun, not on the
-		// screen, so it stays put while walking; whatever stands between a pixel and the sun cuts its rays off.
+		// The soft glow around the sun when looking towards it. Whatever stands between a pixel and the sun takes its part
+		// away, which leaves beams of light between trees and past the edges of buildings.
+		float gHidden = 0.0; // how much the sun is covered, for pixels looking towards it
+
 		float sunRays(ivec2 p, float d) {
 			vec3 L = pc.light.xyz;
 			vec3 V = normalize(posAt(p, 1e-5) - posAt(p, 1.0));
@@ -1611,6 +1629,15 @@ public final class RtShadows implements AutoCloseable {
 			vec4 clip = inverse(pc.invViewProj) * vec4(L * 2000.0, 1.0);
 			if (clip.w <= 0.0) return 0.0;
 			vec2 sun = (clip.xy / clip.w * 0.5 + 0.5) * vec2(pc.info.xy);
+			// how much of the sun itself stands behind something: then the beams past its edges get stronger
+			float hidden = 0.0;
+			float r = 0.02 * float(pc.info.y);
+			for (int i = 0; i < 8; i++) {
+				float an = float(i) * 0.7854;
+				ivec2 s = ivec2(sun + vec2(cos(an), sin(an)) * r * (i % 2 == 0 ? 1.0 : 0.4));
+				if (all(greaterThanEqual(s, ivec2(0))) && all(lessThan(s, pc.info.xy)) && texelFetch(depthTex, s, 0).r > 0.0) hidden += 0.125;
+			}
+			gHidden = hidden * smoothstep(0.3, 0.6, c);
 			// how much of the way to the sun is open sky, most of all close to it
 			const int N = 24;
 			float jit = ign(vec2(p) * 0.25 + vec2(31.0, 13.0));
@@ -1618,23 +1645,16 @@ public final class RtShadows implements AutoCloseable {
 			for (int i = 0; i < N; i++) {
 				float f = (float(i) + jit) / float(N);
 				ivec2 s = ivec2(mix(vec2(p), sun, f));
-				float w = 0.15 + f * f;
+				float w = mix(0.15 + f * f, 0.5, hidden);
 				bool inside = all(greaterThanEqual(s, ivec2(0))) && all(lessThan(s, pc.info.xy));
 				if (!inside || texelFetch(depthTex, s, 0).r <= 0.0) open += w;
 				ws += w;
 			}
 			open /= ws;
 			float a = acos(clamp(c, -1.0, 1.0));
-			vec3 t1 = normalize(cross(L, vec3(0.0, 0.0, 1.0)));
-			vec3 b1 = cross(L, t1);
-			vec2 dir = vec2(dot(V, t1), dot(V, b1));
-			dir /= max(length(dir), 1e-4);
-			float time = pc.sky.w;
-			float n = 0.6 * vnoise(dir * 5.0 + vec2(time * 0.035, 40.0)) + 0.4 * vnoise(dir * 13.0 + vec2(80.0, time * 0.05));
-			float streak = smoothstep(0.3, 0.75, n);
-			// each ray has its own length; close to the disc they melt into one glow
-			float ray = mix(0.25, 1.0, mix(0.6, streak, smoothstep(0.02, 0.12, a))) * exp(-a * mix(7.0, 3.2, streak));
-			return ray * smoothstep(0.15, 0.95, open) * smoothstep(0.3, 0.6, c) * (d <= 0.0 ? 1.0 : 0.7);
+			// a tight glow around the disc in a wide, faint one; the beams come from what stands in the way
+			float glow = 0.5 * exp(-a * 11.0) + mix(0.3, 0.75, hidden) * exp(-a * 3.5);
+			return glow * smoothstep(0.1, 0.95, open) * smoothstep(0.3, 0.6, c) * (d <= 0.0 ? 1.0 : 0.75);
 		}
 
 		void main() {
@@ -1703,12 +1723,16 @@ public final class RtShadows implements AutoCloseable {
 			// done here per pixel it turned the step jitter noise into bright dots
 			float open = (1.0 - exp(-maxT * 0.012)) / 0.012;
 			float sub = 0.55 * open * smoothstep(0.0, 1.0, maxT / 64.0);
-			float k = d <= 0.0 ? 0.3 : 1.0;
-			imageStore(bloomB, q, vec4(acc * k, sub * k, 0.0, sunRays(p, d)));
+			float rays = sunRays(p, d);
+			// full strength only with the sun covered: in the open it would burn out the sky around it
+			float k = d <= 0.0 ? mix(0.35, 1.1, gHidden) : mix(1.0, 1.6, gHidden);
+			imageStore(bloomB, q, vec4(acc * k, sub * k, 0.0, rays));
 		}
 		""";
 
 	private static final String COMPOSITE = COMMON + """
+		float gSunGlow = 0.0; // how much of the sun's glow lies over this pixel
+
 		vec3 shaftsAt(ivec2 p) {
 			ivec2 bs = (pc.info.xy + 3) / 4;
 			vec2 f = (vec2(p) + 0.5) / 4.0 - 0.5;
@@ -1733,6 +1757,7 @@ public final class RtShadows implements AutoCloseable {
 				return sunColor() * vec3(0.6, 0.95, 0.9) * s.z * phaseU * 0.13 * pc.params.x;
 			}
 			if (pc.quality.y <= 0.0 || pc.extra2.x < 0.5 || pc.light.y < 0.0 || pc.params.x < 0.01 || pc.uw.x > 0.5 || pc.params.z != 0.0) return vec3(0.0);
+			gSunGlow = clamp(s.w * pc.params.x * RT_SUN_SHAFTS, 0.0, 1.0);
 			float acc = max(s.x - s.y, 0.0) + 0.12 * s.x;
 			// from two points: with view bobbing a single point near the eye gave a direction that swayed with every step
 			vec3 V = normalize(posAt(p, 1e-5) - posAt(p, 1.0));
@@ -1744,8 +1769,8 @@ public final class RtShadows implements AutoCloseable {
 			// disc with a visible rim around the sun
 			float phase = hg / sqrt(1.0 + hg * hg / (0.45 * 0.45)) + 0.003;
 			// low sun: longer, warmer rays; rain thickens the air
-			float density = 0.006 * mix(2.6, 1.0, smoothstep(0.04, 0.45, pc.light.y)) * (1.0 + 2.0 * pc.world.w);
-			return sunColor() * (acc * phase * density + s.w * 0.3) * pc.params.x * RT_SUN_SHAFTS;
+			float density = 0.006 * mix(2.6, 2.0, smoothstep(0.04, 0.45, pc.light.y)) * (1.0 + 2.0 * pc.world.w);
+			return sunColor() * acc * phase * density * pc.params.x * RT_SUN_SHAFTS;
 		}
 
 		vec3 bloomAt(ivec2 p) {
@@ -1764,7 +1789,9 @@ public final class RtShadows implements AutoCloseable {
 			ivec2 p = ivec2(gl_GlobalInvocationID.xy);
 			if (p.x >= pc.info.x || p.y >= pc.info.y) return;
 			vec4 col = imageLoad(outImg, p);
-			vec3 c = col.rgb + bloomAt(p) * pc.extra.y + shaftsAt(p);
+			vec3 shafts = shaftsAt(p);
+			// blended in, not added: white added to a blue sky turns into a cyan ring around the sun
+			vec3 c = mix(col.rgb, max(col.rgb, sunColor() * vec3(1.0, 0.94, 0.78)), gSunGlow) + bloomAt(p) * pc.extra.y + shafts;
 			if (pc.extra.w > 0.5) c = rtGrade(c, p); // saturation + contrast, or the shader pack's grade
 			imageStore(outImg, p, vec4(c, col.a));
 		}
