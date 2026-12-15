@@ -30,6 +30,7 @@ public final class RTCraftClient implements ClientModInitializer {
 		});
 		ClientTickEvents.END_CLIENT_TICK.register(mc -> {
 			if (DevCapture.ON) DevCapture.tick(mc);
+			dev.rtcraft.client.rt.OtherShaders.tick(mc);
 			WorldAccel w = RtContext.world();
 			if (w == null) return;
 			try {

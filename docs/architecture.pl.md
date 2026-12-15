@@ -18,6 +18,7 @@ Cały kod działa po stronie klienta i jest w `src/client/java/dev/rtcraft/clien
 | `rt/WorldAccel.java` | Struktura świata: zarządzanie BLAS-ami sekcji i TLAS przebudowywany co tick. |
 | `rt/SectionMesher.java` | Siatka zajętości 18³ z obramowaniem → widoczne ściany bloków oraz niepełne bloki (we współrzędnych sekcji). |
 | `rt/BlockGeometry.java` | Jak blok wygląda dla promieni, na podstawie jego modelu; kolory światła i szkła bloków z modów. |
+| `rt/OtherShaders.java` | Wstrzymuje całą grafikę RTCraft, gdy działa shader pack Iris. |
 | `rt/EntityAccel.java` | Moby, gracze i przedmioty dla promieni: BLAS i TLAS budowane co klatkę, atlas tekstur. |
 | `mixin/SpriteContentsAccessor.java` | Odczyt pikseli tekstur bloków (wycięte dziury, kolory). |
 | `rt/RtProbe.java` | Testowy shader, który wypuszcza jeden promień i odczytuje odległość trafienia. |

@@ -10,7 +10,6 @@ import com.mojang.renderpearl.backend.vulkan.VulkanDevice;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTexture;
 import com.mojang.renderpearl.backend.vulkan.VulkanGpuTextureView;
 import dev.rtcraft.client.RTCraftClient;
-import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 import net.minecraft.client.Minecraft;
@@ -1878,7 +1877,7 @@ public final class RtShadows implements AutoCloseable {
 	/** True when this frame's pass will replace the sky (so vanilla clouds should not be drawn). */
 	public boolean drawsOwnSky(SkyRenderState sky) {
 		return enabled && RtConfig.enabled() && RtConfig.customSky() && debug == 0 && this.haveProjection
-			&& sky.skybox == DimensionType.Skybox.OVERWORLD && !IrisCheck.shaderPackInUse()
+			&& sky.skybox == DimensionType.Skybox.OVERWORLD && !OtherShaders.active()
 			&& RtContext.world() != null && RtContext.world().tlas() != 0;
 	}
 
@@ -2011,7 +2010,7 @@ public final class RtShadows implements AutoCloseable {
 	/** Whether the RT passes will run on a level with this sky (so a copy of its opaque part is worth taking). */
 	public boolean wantsOpaque(SkyRenderState sky) {
 		return enabled && RtConfig.enabled() && sky.skybox == DimensionType.Skybox.OVERWORLD
-			&& RtContext.world() != null && RtContext.world().tlas() != 0 && !IrisCheck.shaderPackInUse();
+			&& RtContext.world() != null && RtContext.world().tlas() != 0 && !OtherShaders.active();
 	}
 
 	/** Keeps the level as it is before translucent blocks are drawn. Must be called outside of a render pass. */
@@ -2034,7 +2033,7 @@ public final class RtShadows implements AutoCloseable {
 
 	/** Records the shadow passes into the game's command stream. Called on the render thread after the level frame graph ran. */
 	public void render(RenderTarget main, CameraRenderState cam, SkyRenderState sky) {
-		if (!enabled || !RtConfig.enabled() || !this.haveProjection || IrisCheck.shaderPackInUse()) return;
+		if (!enabled || !RtConfig.enabled() || !this.haveProjection || OtherShaders.active()) return;
 		if (sky.skybox != DimensionType.Skybox.OVERWORLD) return;
 		WorldAccel world = RtContext.world();
 		if (world == null || world.tlas() == 0) return;
@@ -2327,32 +2326,4 @@ public final class RtShadows implements AutoCloseable {
 		this.alloc.close();
 	}
 
-	/** Iris replaces the whole pipeline when a shader pack is on; stay out of its way. */
-	static final class IrisCheck {
-		private static final Method IN_USE;
-		private static final Object API;
-
-		static {
-			Method m = null;
-			Object api = null;
-			try {
-				Class<?> c = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
-				api = c.getMethod("getInstance").invoke(null);
-				m = c.getMethod("isShaderPackInUse");
-			} catch (Throwable ignored) {
-				// Iris not installed
-			}
-			IN_USE = m;
-			API = api;
-		}
-
-		static boolean shaderPackInUse() {
-			if (IN_USE == null) return false;
-			try {
-				return (boolean) IN_USE.invoke(API);
-			} catch (Throwable t) {
-				return false;
-			}
-		}
-	}
 }

@@ -190,6 +190,7 @@ public final class WorldAccel implements AutoCloseable {
 			if (vkGetFenceStatus(this.dev, this.fence) != VK_SUCCESS) return; // GPU still busy: try next tick
 			finishBatch();
 		}
+		if (OtherShaders.active()) return; // nothing is traced: changes pile up until our graphics are back
 		this.ticks++;
 		if (this.pbrGeneration != PbrMaterials.generation()) {
 			// resource packs changed: every section needs its face materials again

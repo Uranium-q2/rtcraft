@@ -69,7 +69,9 @@ paczka poleceń, więc gra nigdy nie czeka na ray tracing.
 | 10 | Akumulacja w czasie dla GI i promieni pod wodą, budowanie sekcji w osobnym wątku | w planach |
 
 RTCraft ma sam być shaderem, więc integracja z shader packami Iris nie jest planowana; zamiast tego ma własne
-shader packi (niżej). Gdy shader pack Iris jest włączony, przebiegi RTCraft się wyłączają.
+shader packi (niżej). Gdy shader pack Iris jest włączony, grafika RTCraft sama się
+wyłącza (ray tracing, niebo, woda, mgła, DLSS, skala renderowania, czysta woda i czyste szkło) i wraca po jego
+wyłączeniu.
 
 Obecne ograniczenia geometrii:
 

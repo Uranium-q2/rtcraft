@@ -18,6 +18,7 @@ All code is client-side, in `src/client/java/dev/rtcraft/client/`.
 | `rt/WorldAccel.java` | World acceleration structure: section BLAS management and per-tick TLAS. |
 | `rt/SectionMesher.java` | Padded 18³ occupancy grid → exposed cube faces, plus the partial blocks (section-local coordinates). |
 | `rt/BlockGeometry.java` | What a block looks like to the rays, from its baked model; light and glass colours of modded blocks. |
+| `rt/OtherShaders.java` | Pauses all RTCraft graphics while an Iris shader pack is in use. |
 | `rt/EntityAccel.java` | Mobs, players and items for the rays: per-frame BLAS + TLAS, texture atlas. |
 | `mixin/SpriteContentsAccessor.java` | Reads the pixels of block textures (cut-out holes, colours). |
 | `rt/RtProbe.java` | Debug compute pass that traces one ray and reads back the hit distance. |

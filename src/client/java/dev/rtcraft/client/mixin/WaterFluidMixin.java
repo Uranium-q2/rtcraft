@@ -18,7 +18,7 @@ abstract class WaterFluidMixin {
 	@Redirect(method = "animateTick", at = @At(value = "INVOKE",
 		target = "Lnet/minecraft/world/level/Level;addParticle(Lnet/minecraft/core/particles/ParticleOptions;DDDDDD)V"))
 	private void rtcraft$skipSpecks(Level level, ParticleOptions particle, double x, double y, double z, double dx, double dy, double dz) {
-		if (RtContext.shadows() != null && RtConfig.enabled() && RtConfig.water()) return;
+		if (RtContext.shadows() != null && RtConfig.drawing() && RtConfig.water()) return;
 		level.addParticle(particle, x, y, z, dx, dy, dz);
 	}
 }

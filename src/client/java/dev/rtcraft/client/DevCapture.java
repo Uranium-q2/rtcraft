@@ -135,6 +135,11 @@ final class DevCapture {
 		SHOTS.add(new Shot("rtcraft-y-sea-island-day", "time set 2500", true, 0));
 		SHOTS.add(new Shot("rtcraft-y-sea-day-nv", "fill -30 60 -182 40 66 -160 water", true, 0));
 		SHOTS.add(new Shot("rtcraft-y-sea-day", "effect clear @p", true, 0));
+		// another mod's shader pack turned on and off again: the picture must be plain vanilla, then the same as before
+		for (String c : new String[] {"time set 2500", "fill 5 93 -46 8 98 -46 glass", "#dlss:performance"}) SHOTS.add(new Shot("rtcraft-y-other-before", c, true, 0));
+		for (String c : new String[] {"#iris:true", null, null, null}) SHOTS.add(new Shot("rtcraft-y-other-on", c, true, 0));
+		for (String c : new String[] {"#iris:false", null, null, null, null}) SHOTS.add(new Shot("rtcraft-y-other-after", c, true, 0));
+		for (String c : new String[] {"#dlss:off", "fill 5 93 -46 8 98 -46 air"}) SHOTS.add(new Shot("rtcraft-y-other-clean", c, true, 0));
 		// waves must go on under platforms: one on the water, one 3 blocks above it, one high up
 		String[] pier = {"effect clear @p", "time set 2500", "fill 0 63 -112 8 63 -100 oak_planks", "fill 12 66 -112 20 66 -100 stone",
 			"fill 24 100 -112 32 100 -100 stone", "tp @p 14 66.5 -90 180 12"};
@@ -267,6 +272,12 @@ final class DevCapture {
 			String arg = s.command.substring(6);
 			int i = arg.lastIndexOf(':');
 			dev.rtcraft.client.rt.RtPacks.setEnabled(arg.substring(0, i), Boolean.parseBoolean(arg.substring(i + 1)));
+		} else if (s.command != null && s.command.startsWith("#iris:")) {
+			try { // the stand-in from src/testmod
+				Class.forName("net.irisshaders.iris.api.v0.IrisApi").getField("packInUse").setBoolean(null, Boolean.parseBoolean(s.command.substring(6)));
+			} catch (ReflectiveOperationException e) {
+				RTCraftClient.LOG.warn("Dev capture: no Iris stand-in", e);
+			}
 		} else if (s.command != null && s.command.startsWith("#gi:")) {
 			dev.rtcraft.client.rt.RtConfig.setGi(Boolean.parseBoolean(s.command.substring(4)));
 		} else if ("#video".equals(s.command)) {

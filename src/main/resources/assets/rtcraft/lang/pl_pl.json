@@ -8,7 +8,7 @@
 	"options.rtcraft.sky": "Własne niebo",
 	"options.rtcraft.sky.tooltip": "Kolorowe niebo, okrągłe słońce i księżyc, gwiazdy i miękkie chmury.",
 	"options.rtcraft.quality": "Shadery",
-	"options.rtcraft.quality.tooltip": "Jak zaawansowana jest grafika z ray tracingiem. Niskie: cienie RT, ambient occlusion, woda i niebo. Średnie: dochodzi globalne oświetlenie i filmowy wygląd (bloom, kolory). Wysokie i Ultra: więcej promieni na piksel, gładsze cienie i światło. Wył.: wygląd wanilii.",
+	"options.rtcraft.quality.tooltip": "Jak zaawansowana jest grafika z ray tracingiem. Niskie: cienie RT, ambient occlusion, woda i niebo. Średnie: dochodzi globalne oświetlenie i filmowy wygląd (bloom, kolory). Wysokie i Ultra: więcej promieni na piksel, gładsze cienie i światło. Wył.: wygląd wanilii. Wstrzymane, gdy działa shader pack Iris.",
 	"options.rtcraft.quality.off": "Wył.",
 	"options.rtcraft.quality.low": "Niskie",
 	"options.rtcraft.quality.medium": "Średnie",

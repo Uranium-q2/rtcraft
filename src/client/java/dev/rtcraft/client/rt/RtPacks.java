@@ -42,6 +42,7 @@ public final class RtPacks {
 		}
 	}
 	public static final String CLEAR_WATER = "rtcraft:clear_water";
+	public static final String CLEAR_GLASS = "rtcraft:clear_glass";
 
 	public static void register() {
 		ModContainer mod = FabricLoader.getInstance().getModContainer("rtcraft").orElseThrow();
@@ -86,14 +87,22 @@ public final class RtPacks {
 
 	/** Turns a pack on or off and reloads the resources if anything changed. */
 	public static void setEnabled(String id, boolean on) {
+		setEnabled(java.util.List.of(id), on);
+	}
+
+	/** The same for several packs, with one reload. */
+	public static void setEnabled(java.util.List<String> ids, boolean on) {
 		Minecraft mc = Minecraft.getInstance();
 		if (mc == null) return;
 		PackRepository repo = mc.getResourcePackRepository();
-		if (!repo.isAvailable(id)) {
-			RTCraftClient.LOG.warn("RTCraft pack {} is not available", id);
-			return;
+		boolean changed = false;
+		for (String id : ids) {
+			if (!repo.isAvailable(id)) {
+				RTCraftClient.LOG.warn("RTCraft pack {} is not available", id);
+				continue;
+			}
+			changed |= on ? repo.addPack(id) : repo.removePack(id);
 		}
-		boolean changed = on ? repo.addPack(id) : repo.removePack(id);
 		if (changed) mc.options.updateResourcePacks(repo);
 	}
 

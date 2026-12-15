@@ -55,6 +55,7 @@ public final class RtConfig {
 	private static volatile int renderScale = 100;
 	private static volatile float sharpness = 0.6f;
 	private static volatile Dlss.Mode dlssMode = Dlss.Mode.PERFORMANCE;
+	private static volatile java.util.List<String> suspendedPacks = java.util.List.of();
 
 	static {
 		Properties p = new Properties();
@@ -72,6 +73,8 @@ public final class RtConfig {
 		gi = Boolean.parseBoolean(p.getProperty("gi", "true"));
 		quality = Quality.byKey(p.getProperty("quality", Quality.HIGH.key));
 		dlssMode = Dlss.Mode.byKey(p.getProperty("dlss", Dlss.Mode.PERFORMANCE.key));
+		String suspended = p.getProperty("suspendedPacks", "");
+		if (!suspended.isEmpty()) suspendedPacks = java.util.List.of(suspended.split(","));
 		try {
 			renderScale = Math.clamp(Integer.parseInt(p.getProperty("renderScale", "100")), 33, 100);
 			sharpness = Math.clamp(Float.parseFloat(p.getProperty("sharpness", "0.6")), 0f, 1f);
@@ -83,6 +86,11 @@ public final class RtConfig {
 	/** Master switch for all RTCraft graphics (toggled in game with the RTCraft key, K by default). */
 	public static boolean enabled() {
 		return enabled;
+	}
+
+	/** RTCraft draws the level: switched on, and no other shader pack is in use. */
+	public static boolean drawing() {
+		return enabled && !OtherShaders.active();
 	}
 
 	/** Ray traced water reflections. */
@@ -124,7 +132,7 @@ public final class RtConfig {
 		gi = q.gi;
 		if (water != q.water) {
 			water = q.water;
-			RtPacks.setEnabled(RtPacks.CLEAR_WATER, q.water);
+			setWaterPack(q.water);
 		}
 		save();
 	}
@@ -172,7 +180,29 @@ public final class RtConfig {
 	public static void setWater(boolean on) {
 		water = on;
 		save();
-		RtPacks.setEnabled(RtPacks.CLEAR_WATER, on);
+		setWaterPack(on);
+	}
+
+	/** While another shader pack is on, only remembers whether the water texture should come back. */
+	private static void setWaterPack(boolean on) {
+		if (!OtherShaders.active()) {
+			RtPacks.setEnabled(RtPacks.CLEAR_WATER, on);
+			return;
+		}
+		java.util.List<String> l = new java.util.ArrayList<>(suspendedPacks);
+		l.remove(RtPacks.CLEAR_WATER);
+		if (on) l.add(RtPacks.CLEAR_WATER);
+		setSuspendedPacks(l);
+	}
+
+	/** Our texture packs taken out while another shader pack is on; kept in the file, so a restart does not lose them. */
+	static java.util.List<String> suspendedPacks() {
+		return suspendedPacks;
+	}
+
+	static void setSuspendedPacks(java.util.List<String> ids) {
+		suspendedPacks = java.util.List.copyOf(ids);
+		save();
 	}
 
 	private static void save() {
@@ -186,6 +216,7 @@ public final class RtConfig {
 		p.setProperty("renderScale", Integer.toString(renderScale));
 		p.setProperty("sharpness", Float.toString(sharpness));
 		p.setProperty("dlss", dlssMode.key);
+		if (!suspendedPacks.isEmpty()) p.setProperty("suspendedPacks", String.join(",", suspendedPacks));
 		try {
 			Files.createDirectories(FILE.getParent());
 			try (Writer w = Files.newBufferedWriter(FILE)) {

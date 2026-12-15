@@ -8,7 +8,7 @@
 	"options.rtcraft.sky": "Custom Sky",
 	"options.rtcraft.sky.tooltip": "Colourful sky, round sun and moon, stars and soft clouds.",
 	"options.rtcraft.quality": "Shaders",
-	"options.rtcraft.quality.tooltip": "How advanced the ray traced graphics are. Low: RT shadows, ambient occlusion, water and sky. Medium: adds global illumination and the cinematic look (bloom, colours). High and Ultra: more rays per pixel, smoother shadows and light. Off: vanilla look.",
+	"options.rtcraft.quality.tooltip": "How advanced the ray traced graphics are. Low: RT shadows, ambient occlusion, water and sky. Medium: adds global illumination and the cinematic look (bloom, colours). High and Ultra: more rays per pixel, smoother shadows and light. Off: vanilla look. Paused while an Iris shader pack is on.",
 	"options.rtcraft.quality.off": "Off",
 	"options.rtcraft.quality.low": "Low",
 	"options.rtcraft.quality.medium": "Medium",

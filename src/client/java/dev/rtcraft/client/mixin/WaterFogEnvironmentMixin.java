@@ -21,7 +21,7 @@ abstract class WaterFogEnvironmentMixin {
 	@Inject(method = "setupFog", at = @At("TAIL"))
 	private void rtcraft$clearWaterFog(FogData fog, Camera camera, ClientLevel level, float renderDistance, DeltaTracker deltaTracker,
 			CallbackInfo ci) {
-		if (RtContext.shadows() == null || !RtConfig.enabled() || !RtConfig.water()) return;
+		if (RtContext.shadows() == null || !RtConfig.drawing() || !RtConfig.water()) return;
 		fog.environmentalStart = Math.max(fog.environmentalStart, 48f);
 		fog.environmentalEnd = Math.max(fog.environmentalEnd, 192f);
 		fog.skyEnd = fog.environmentalEnd;

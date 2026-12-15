@@ -68,7 +68,9 @@ is never blocked waiting for RT work.
 | 10 | Temporal accumulation for GI and light shafts, meshing on a worker thread | planned |
 
 RTCraft is meant to be the shader itself, so integration with Iris shader packs is not planned; it has its own
-shader packs instead (see below). When an Iris shader pack is active, RTCraft's passes step aside.
+shader packs instead (see below). When an Iris shader pack is active, RTCraft's graphics
+switch off by themselves (ray tracing, sky, water, fog, DLSS, render scale, clear water and glass textures) and come
+back when it is turned off.
 
 Known limitations of the current geometry:
 

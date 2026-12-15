@@ -2,6 +2,7 @@ package dev.rtcraft.client.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import dev.rtcraft.client.RTCraftClient;
+import dev.rtcraft.client.rt.OtherShaders;
 import dev.rtcraft.client.rt.RtConfig;
 import dev.rtcraft.client.rt.RtContext;
 import dev.rtcraft.client.rt.RtShadows;
@@ -50,8 +51,9 @@ abstract class GameRendererMixin {
 		this.rtcraft$full = null;
 		this.rtcraft$dlss = false;
 		int percent = RtConfig.renderScale();
-		// post effects (spectating a mob) need the level and the 3D HUD at the same size: render natively then
-		if (!this.appliedPostEffects.isEmpty()) {
+		// post effects (spectating a mob) need the level and the 3D HUD at the same size: render natively then. Another
+		// mod's shader pack has targets of its own and no use for a jittered projection
+		if (!this.appliedPostEffects.isEmpty() || OtherShaders.active()) {
 			RtUpscale.beginDlssFrame(0, 0);
 			return;
 		}
