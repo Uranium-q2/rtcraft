@@ -5,6 +5,8 @@ import com.mojang.renderpearl.backend.vulkan.VulkanInstance;
 import com.mojang.renderpearl.backend.vulkan.VulkanPhysicalDevice;
 import com.mojang.renderpearl.backend.vulkan.checkpoints.CheckpointExtension;
 import com.mojang.renderpearl.backend.vulkan.init.FeatureSet;
+import dev.rtcraft.client.RTCraftClient;
+import dev.rtcraft.client.rt.Dlss;
 import dev.rtcraft.client.rt.RtContext;
 import dev.rtcraft.client.rt.RtFeatureSets;
 import org.lwjgl.vulkan.VkDevice;
@@ -27,5 +29,19 @@ public abstract class VulkanDeviceMixin {
 	) {
 		boolean enabled = enabledFeatureSet.contains(RtFeatureSets.RAY_QUERY_FEATURESET);
 		RtContext.onDeviceCreated((VulkanDevice) (Object) this, physicalDevice.deviceName(), enabled);
+		FeatureSet dlss = RtFeatureSets.dlssFeatureSet();
+		if (dlss != null && enabledFeatureSet.contains(dlss)) {
+			RtContext.initDlss(vkDevice);
+		} else if (dlss != null) {
+			RTCraftClient.LOG.info("RTCraft DLSS: device lacks the NGX extensions, DLSS unavailable");
+		}
+	}
+
+	/** NGX holds Vulkan objects of its own: shut it down while the device is still alive. */
+	@Inject(method = "close", at = @At("HEAD"))
+	private void rtcraft$beforeClose(CallbackInfo ci) {
+		if (!Dlss.ready()) return;
+		org.lwjgl.vulkan.VK10.vkDeviceWaitIdle(((VulkanDevice) (Object) this).vkDevice());
+		Dlss.shutdown();
 	}
 }

@@ -46,3 +46,8 @@ run/
 
 # helper scripts from the setup session
 *.ps1
+
+# standalone DLSS mod build output
+dlss-mod/.gradle/
+dlss-mod/build/
+dlss-mod/run/

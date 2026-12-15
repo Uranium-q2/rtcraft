@@ -6,9 +6,17 @@
 		"ClientLevelMixin",
 		"GameRendererMixin",
 		"LevelRendererMixin",
+		"RenderSetupAccessor",
+		"RenderTypeAccessor",
+		"SpriteContentsAccessor",
+		"SubmitNodeCollectionMixin",
+		"TextureBindingAccessor",
+		"TextureResourcesMixin",
 		"VideoSettingsScreenMixin",
 		"VulkanDeviceMixin",
-		"VulkanFeatureSetsMixin"
+		"VulkanFeatureSetsMixin",
+		"WaterFogEnvironmentMixin",
+		"WaterFluidMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

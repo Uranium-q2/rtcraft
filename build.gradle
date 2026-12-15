@@ -3,6 +3,11 @@ plugins {
 	id 'maven-publish'
 }
 
+sourceSets {
+	// blocks "from another mod" for the capture run (not part of the released jar)
+	testmod
+}
+
 repositories {
 	// Add repositories to retrieve artifacts from in here.
 	// You should only use this when depending on other mods because
@@ -19,6 +24,9 @@ loom {
 			sourceSet sourceSets.main
 			sourceSet sourceSets.client
 		}
+		"rtcraft_testmod" {
+			sourceSet sourceSets.testmod
+		}
 	}
 
 	runs {
@@ -34,8 +42,14 @@ loom {
 			configName = "RT capture"
 			programArgs "--quickPlaySingleplayer", "rt-test"
 			vmArgs "-Drtcraft.devCapture=true"
+			source sourceSets.testmod
 		}
 	}
+}
+
+sourceSets.testmod {
+	compileClasspath += sourceSets.main.compileClasspath + sourceSets.client.compileClasspath
+	runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.client.runtimeClasspath
 }
 
 dependencies {
@@ -45,6 +59,8 @@ dependencies {
 
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+	// bundled into the mod jar, so players only need Fabric Loader and this one file
+	include "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 }
 
 processResources {
@@ -53,6 +69,21 @@ processResources {
 
 	filesMatching("fabric.mod.json") {
 		expand "version": version
+	}
+}
+
+// DLSS: native/dlss/build.cmd puts rtcraft_dlss.dll and NVIDIA's nvngx_dlss.dll into build/native. When they are
+// there they are bundled into the jar and extracted at runtime; without them the mod simply has no DLSS option.
+tasks.register("buildDlss", Exec) {
+	group = "build"
+	description = "Builds the DLSS bridge (needs MSVC, the Windows SDK, the DLSS SDK and Vulkan-Headers)"
+	commandLine "cmd", "/c", file("native/dlss/build.cmd").absolutePath
+}
+
+processClientResources {
+	from(layout.buildDirectory.dir("native")) {
+		include "rtcraft_dlss.dll", "nvngx_dlss.dll"
+		into "natives/windows-x64"
 	}
 }
 
@@ -77,6 +108,7 @@ jar {
 	from(project.files("COPYING", "COPYING.LESSER")) {
 		rename { "${it}_$projectName"}
 	}
+	from("NOTICE.md") // where the bundled DLLs come from and their licences
 }
 
 // configure the maven publication

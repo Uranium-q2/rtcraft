@@ -1,0 +1,10 @@
+{
+	"options.rtcraft_dlss.dlss": "DLSS",
+	"options.rtcraft_dlss.dlss.tooltip": "NVIDIA DLSS Super Resolution: renders the world at a lower resolution and rebuilds a sharp, anti-aliased full-resolution image with AI. Quality looks best, Ultra Performance gives the most FPS.",
+	"options.rtcraft_dlss.dlss.unavailable": "DLSS is unavailable: %s.",
+	"options.rtcraft_dlss.dlss.off": "Off",
+	"options.rtcraft_dlss.dlss.quality": "Quality",
+	"options.rtcraft_dlss.dlss.balanced": "Balanced",
+	"options.rtcraft_dlss.dlss.performance": "Performance",
+	"options.rtcraft_dlss.dlss.ultraPerformance": "Ultra Perf."
+}

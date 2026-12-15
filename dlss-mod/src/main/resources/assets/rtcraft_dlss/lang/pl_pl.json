@@ -1,0 +1,10 @@
+{
+	"options.rtcraft_dlss.dlss": "DLSS",
+	"options.rtcraft_dlss.dlss.tooltip": "NVIDIA DLSS Super Resolution: rysuje świat w niższej rozdzielczości i odtwarza ostry, wygładzony obraz w pełnej rozdzielczości przy pomocy AI. Jakość wygląda najlepiej, Ultra wydajność daje najwięcej FPS.",
+	"options.rtcraft_dlss.dlss.unavailable": "DLSS jest niedostępne: %s.",
+	"options.rtcraft_dlss.dlss.off": "Wył.",
+	"options.rtcraft_dlss.dlss.quality": "Jakość",
+	"options.rtcraft_dlss.dlss.balanced": "Zbalansowany",
+	"options.rtcraft_dlss.dlss.performance": "Wydajność",
+	"options.rtcraft_dlss.dlss.ultraPerformance": "Ultra wyd."
+}

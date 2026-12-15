@@ -1,0 +1,16 @@
+{
+	"required": true,
+	"package": "dev.rtcraft.dlss.mixin",
+	"plugin": "dev.rtcraft.dlss.mixin.DlssMixinPlugin",
+	"compatibilityLevel": "JAVA_25",
+	"client": [
+		"GameRendererMixin",
+		"LevelRendererMixin",
+		"VideoSettingsScreenMixin",
+		"VulkanDeviceMixin",
+		"VulkanFeatureSetsMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

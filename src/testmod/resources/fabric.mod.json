@@ -1,0 +1,15 @@
+{
+	"schemaVersion": 1,
+	"id": "rtcraft_testmod",
+	"version": "1",
+	"name": "RTCraft test blocks",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"dev.rtcraft.testmod.TestBlocks"
+		]
+	},
+	"depends": {
+		"minecraft": "*"
+	}
+}

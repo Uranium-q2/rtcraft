@@ -15,6 +15,10 @@ public final class RTCraftClient implements ClientModInitializer {
 	@Override
 	public void onInitializeClient() {
 		LOG.info("RTCraft loaded: hardware ray tracing support is experimental");
+		JitWorkaround.apply();
+		dev.rtcraft.client.rt.RtPacks.register();
+		dev.rtcraft.client.rt.RtShaderPack.register();
+		dev.rtcraft.client.rt.PbrMaterials.register();
 
 		ClientChunkEvents.CHUNK_LOAD.register((level, chunk) -> {
 			WorldAccel w = RtContext.world();
@@ -26,6 +30,7 @@ public final class RTCraftClient implements ClientModInitializer {
 		});
 		ClientTickEvents.END_CLIENT_TICK.register(mc -> {
 			if (DevCapture.ON) DevCapture.tick(mc);
+			dev.rtcraft.client.rt.OtherShaders.tick(mc);
 			WorldAccel w = RtContext.world();
 			if (w == null) return;
 			try {

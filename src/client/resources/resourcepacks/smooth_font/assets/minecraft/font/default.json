@@ -1,0 +1,30 @@
+{
+	"providers": [
+		{
+			"type": "reference",
+			"id": "minecraft:include/space"
+		},
+		{
+			"type": "ttf",
+			"file": "rtcraft:fira_sans_medium.ttf",
+			"size": 8.5,
+			"oversample": 6.0,
+			"shift": [
+				0.0,
+				0.5
+			],
+			"skip": ""
+		},
+		{
+			"type": "reference",
+			"id": "minecraft:include/default",
+			"filter": {
+				"uniform": false
+			}
+		},
+		{
+			"type": "reference",
+			"id": "minecraft:include/unifont"
+		}
+	]
+}
