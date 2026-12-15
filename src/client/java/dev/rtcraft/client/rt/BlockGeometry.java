@@ -68,6 +68,7 @@ final class BlockGeometry {
 		this.models = now;
 		this.kinds.clear();
 		this.roofs.clear();
+		this.looks.clear();
 		this.quads.clear();
 		return true;
 	}
@@ -258,6 +259,74 @@ final class BlockGeometry {
 			}
 		}
 		return out.toFloatArray();
+	}
+
+	// ------------------------------------------------------------------ the look of a face (for reflections)
+
+	/** Per face direction (-X, +X, -Y, +Y, -Z, +Z): where its texture lies in the block atlas, and its tint index. */
+	private record Look(int[] sprite, int[] tint) {}
+
+	private static final Direction[] FACES = {Direction.WEST, Direction.EAST, Direction.DOWN, Direction.UP, Direction.NORTH, Direction.SOUTH};
+	private final IdentityHashMap<BlockState, Look> looks = new IdentityHashMap<>();
+
+	/** Atlas texel x | y << 14 | log2(size) << 28 of the texture on face f (0..5, anything else: slanted); 0 when unknown. */
+	int faceSprite(BlockState state, int f) {
+		return look(state).sprite[f < 6 ? f : 3];
+	}
+
+	/** Biome (or other) colour of that face as 0xRRGGBB. */
+	int faceTint(BlockState state, int f, net.minecraft.client.multiplayer.ClientLevel level, BlockPos pos) {
+		int index = look(state).tint[f < 6 ? f : 3];
+		if (index < 0) return 0xFFFFFF;
+		try {
+			var source = Minecraft.getInstance().getBlockColors().getTintSource(state, index);
+			return source == null ? 0xFFFFFF : source.colorInWorld(state, level, pos) & 0xFFFFFF;
+		} catch (RuntimeException e) {
+			return 0xFFFFFF; // a modded colour that needs more than this
+		}
+	}
+
+	private Look look(BlockState state) {
+		Look l = this.looks.get(state);
+		if (l == null) this.looks.put(state, l = findLook(state));
+		return l;
+	}
+
+	private Look findLook(BlockState state) {
+		int[] sprite = new int[6], tint = new int[6];
+		java.util.Arrays.fill(tint, -1);
+		if (this.models == null) return new Look(sprite, tint);
+		List<BlockStateModelPart> model = parts(state, BlockPos.ZERO);
+		for (int f = 0; f < 6; f++) {
+			BakedQuad found = null;
+			for (BlockStateModelPart part : model) {
+				if (found == null && !part.getQuads(FACES[f]).isEmpty()) found = part.getQuads(FACES[f]).get(0);
+			}
+			for (BlockStateModelPart part : model) {
+				for (BakedQuad q : part.getQuads(null)) if (found == null && q.direction() == FACES[f]) found = q;
+			}
+			if (found != null) {
+				sprite[f] = place(found.materialInfo().sprite());
+				tint[f] = found.materialInfo().tintIndex();
+				continue;
+			}
+			try { // drawn by a renderer of its own (chests): the colour of its particles
+				sprite[f] = place(this.models.get(state).particleMaterial().sprite());
+			} catch (RuntimeException e) {
+				sprite[f] = 0;
+			}
+		}
+		return new Look(sprite, tint);
+	}
+
+	private static int place(TextureAtlasSprite s) {
+		float du = s.getU1() - s.getU0(), dv = s.getV1() - s.getV0();
+		int w = s.contents().width(), h = s.contents().height();
+		if (du <= 0f || dv <= 0f || w <= 0) return 0;
+		// the atlas size follows from how much of it the sprite covers
+		int x = Math.round(s.getU0() * w / du), y = Math.round(s.getV0() * h / dv);
+		int log = 31 - Integer.numberOfLeadingZeros(Math.min(w, h));
+		return x >= 1 << 14 || y >= 1 << 14 ? 0 : x | y << 14 | Math.min(log, 15) << 28;
 	}
 
 	// ------------------------------------------------------------------ colours from textures (modded blocks)

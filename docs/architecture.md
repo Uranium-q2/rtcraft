@@ -144,6 +144,11 @@ it put the pane's own shadow, AO and noise over everything seen through it, so t
 The heightmap keeps two water surfaces per column, so the sea under a raised pool is still shaded as water. Past the
 traced area `farWater` continues the water level found at its edge.
 
+`blockReflect` colours what a mirrored ray hits: from the screen where that spot and side are visible (with its RT
+shadow), else from the block atlas. Each face of the opaque meshes has three words for it (`WorldAccel.faceMaterials`):
+material and direction, place in the atlas, tint and light level. The hit is lit by the sky, the sun with a shadow ray,
+and the block lights.
+
 Ice has its own bit in the glass words: `glassReflect` gives it a stronger, slightly uneven mirror and takes most of the
 blue out.
 
@@ -160,7 +165,9 @@ blue out.
 4. `entBlocked` is tested by the sun, AO, block light and hand light rays. The held light ignores the local player.
    `entReflect` puts entities into the reflections of water, glass and ice: the screen colour where the spot is visible,
    else its texture under the light there.
-5. `SubmitNodeCollectionMixin` removes the game's round shadow under mobs while these shadows are on.
+5. In first person the player's own body carries a flag: it casts a sun shadow and is reflected, but the ground under it
+   gets no occlusion from it, since nobody sees that body.
+6. `SubmitNodeCollectionMixin` removes the game's round shadow under mobs while these shadows are on.
 
 ## Look (stage 4)
 

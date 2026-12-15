@@ -55,7 +55,7 @@ final class EntityAccel implements AutoCloseable {
 	private static final double RANGE = 48.0;
 	private static final int MAX_ENTITIES = 64;
 	private static final int MAX_QUADS = 16384;
-	/** uints per quad in the data buffer: 4 texture corners (1/16 texel), tint, light, normal, flags (1: the local player). */
+	/** uints per quad in the data buffer: 4 texture corners (1/16 texel), tint, light, normal, flags (1: the local player, 2: not drawn, as in first person). */
 	private static final int QUAD_WORDS = 8;
 	private static final int ATLAS = 2048;
 	private static final long SCRATCH_ALIGN = 256;
@@ -87,7 +87,7 @@ final class EntityAccel implements AutoCloseable {
 	private float[] pos = new float[12 * 1024];
 	private int[] data = new int[QUAD_WORDS * 1024];
 	private int quads;
-	private boolean localPlayer;
+	private boolean localPlayer, firstPerson;
 
 	private final Map<RegionKey, Region> regions = new HashMap<>();
 	private final List<Copy> copies = new ArrayList<>();
@@ -140,6 +140,7 @@ final class EntityAccel implements AutoCloseable {
 		}
 		PoseStack pose = new PoseStack();
 		Collector collector = new Collector();
+		this.firstPerson = mc.options.getCameraType().isFirstPerson();
 		for (Entity e : near) {
 			int before = this.quads;
 			this.localPlayer = e == mc.player;
@@ -177,7 +178,7 @@ final class EntityAccel implements AutoCloseable {
 		float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
 		if (len < 1e-6f) len = 1f;
 		this.data[o + 6] = unorm(nx / len) | unorm(ny / len) << 8 | unorm(nz / len) << 16;
-		this.data[o + 7] = this.localPlayer ? 1 : 0;
+		this.data[o + 7] = this.localPlayer ? (this.firstPerson ? 3 : 1) : 0;
 		this.quads++;
 	}
 

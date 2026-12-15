@@ -145,6 +145,11 @@ nakładało jej własny cień, AO i szum na wszystko, co przez nią widać, wię
 Mapa wysokości trzyma dwie powierzchnie wody na kolumnę, więc morze pod zawieszonym basenem nadal jest cieniowane jak
 woda. Poza obszarem RT `farWater` przedłuża poziom wody znaleziony na jego brzegu.
 
+`blockReflect` ustala kolor tego, w co trafił promień odbity: z ekranu, gdy widać to miejsce i tę stronę bloku (razem z
+cieniem RT), a w innym przypadku z atlasu bloków. Każda ściana nieprzezroczystej siatki ma do tego trzy słowa
+(`WorldAccel.faceMaterials`): materiał i kierunek, miejsce w atlasie, barwę i poziom światła. Trafione miejsce oświetla
+niebo, słońce (z promieniem cienia) i świecące bloki.
+
 Lód ma własny bit w danych szkła: `glassReflect` daje mu mocniejsze, lekko nierówne odbicie i usuwa większość
 niebieskiego koloru.
 
@@ -161,7 +166,9 @@ niebieskiego koloru.
 4. `entBlocked` sprawdzają promienie słońca, AO, świecących bloków i światła w ręce. Światło w ręce pomija lokalnego
    gracza. `entReflect` dodaje moby do odbić w wodzie, szkle i lodzie: kolor z ekranu, gdy to miejsce widać, a w innym
    przypadku teksturę w panującym tam świetle.
-5. `SubmitNodeCollectionMixin` usuwa okrągły cień gry pod mobami, gdy działają te cienie.
+5. W widoku z pierwszej osoby ciało gracza ma osobną flagę: rzuca cień od słońca i odbija się, ale nie zaciemnia ziemi
+   pod sobą (AO), bo tego ciała nikt nie widzi.
+6. `SubmitNodeCollectionMixin` usuwa okrągły cień gry pod mobami, gdy działają te cienie.
 
 ## Wygląd (etap 4)
 

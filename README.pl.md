@@ -39,7 +39,8 @@ Działa tylko po stronie klienta. Na serwerach działa jak każdy inny mod grafi
    jest pomijany.
 5. **Szkło i woda.** Obraz jest kopiowany przed narysowaniem przezroczystych bloków, więc światło, cienie i GI
    liczą się dla tego, co jest *za* szybą albo powierzchnią wody, a szkło jest potem nakładane z powrotem, razem z
-   odbiciem otoczenia liczonym ray tracingiem. Lód odbija prawie tak mocno jak woda.
+   odbiciem otoczenia liczonym ray tracingiem. Lód odbija prawie tak mocno jak woda. To, co
+   jest poza ekranem, też się odbija: z własną teksturą, słońcem, cieniami i światłem lamp.
 6. **Moby i gracze.** W każdej klatce istoty w promieniu 48 bloków, razem z twoją postacią, są zamieniane na
    trójkąty wraz ze zbroją i trzymanymi przedmiotami. Rzucają cień od słońca, księżyca i świecących bloków, a w
    szkle, lodzie i wodzie widać je także wtedy, gdy są poza ekranem.
@@ -65,7 +66,8 @@ paczka poleceń, więc gra nigdy nie czeka na ray tracing.
 | 8 | Oświetlenie jak w renderach path tracing: własny kolor światła każdego bloku (pochodnia, dusza, miedź, redstone, ametyst, sculk, froglighty...), światło z przedmiotu w ręce z cieniami RT, ciemne jaskinie i wnętrza, wolumetryczne promienie słońca, słońce wpadające przez okna do wnętrz, kolorowe światło przez witraże, księżyc z fazami, słabe cienie od księżyca | zrobione |
 | 9 | Materiały LabPBR z resource packów: mapy normalnych, gładkość/metal, świecenie, odbicia nieba i odblaski od słońca, pochodni i światła w ręce; mokre, błyszczące powierzchnie w deszczu | zrobione (pełne bloki) |
 | 9b | Niepełne bloki (półbloki, schody, płoty, murki, drzwi, kraty, skrzynie) i bloki z innych modów w geometrii RT; czysty widok przez szkło i pod wodą | zrobione |
-| 9c | Moby i gracze (także twoja postać) w RT: cienie oraz odbicia w szkle, lodzie i wodzie, także spoza ekranu | zrobione |
+| 9c | Promienie wokół słońca w dzień, urywane przez to, co stoi przed słońcem; odbicia rzeczy spoza ekranu z teksturą i światłem | zrobione |
+| 9d | Moby i gracze (także twoja postać) w RT: cienie oraz odbicia w szkle, lodzie i wodzie, także spoza ekranu | zrobione |
 | 10 | Akumulacja w czasie dla GI i promieni pod wodą, budowanie sekcji w osobnym wątku | w planach |
 
 RTCraft ma sam być shaderem, więc integracja z shader packami Iris nie jest planowana; zamiast tego ma własne

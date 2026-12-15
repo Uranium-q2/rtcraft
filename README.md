@@ -38,7 +38,8 @@ Client-side only. Works on servers like any other rendering mod.
    faint shadows. With an Iris shader pack active, the pass is skipped.
 5. **Glass and water.** The picture is copied before see-through blocks are drawn, so light, shadows and GI are
    worked out for what is *behind* a pane or the water surface, and the glass is then laid back over it, with a ray
-   traced reflection of the surroundings. Ice reflects nearly as much as water does.
+   traced reflection of the surroundings. Ice reflects nearly as much as water does. What
+   is off screen is reflected too, with its own texture, sunlight, shadows and lamp light.
 6. **Mobs and players.** Every frame the entities within 48 blocks, your own character included, are turned into
    triangles with their armour and held items. They cast shadows from the sun, the moon and block light, and show up in
    glass, ice and water even when they are off screen.
@@ -64,7 +65,8 @@ is never blocked waiting for RT work.
 | 8 | Lighting like path-traced renders: coloured light per light block (torch, soul, copper, redstone, amethyst, sculk, froglights...), light from the held item with RT shadows, dark caves and interiors, volumetric sun rays, sunlight through windows into interiors, coloured light through stained glass, moon with phases, faint moonlight shadows | done |
 | 9 | LabPBR materials from resource packs: normal maps, smoothness/metal, emission, sky reflections and specular highlights from the sun, torches and the held light; wet glossy surfaces in rain | done (full blocks) |
 | 9b | Partial blocks (slabs, stairs, fences, walls, doors, bars, chests) and blocks from other mods in the RT geometry; a clean view through glass and under water | done |
-| 9c | Mobs and players (the local one too) in the RT: shadows, reflections in glass, ice and water also from off screen | done |
+| 9c | Sun rays around the sun by day, cut off by what stands in front of it; textured and lit reflections of things off screen | done |
+| 9d | Mobs and players (the local one too) in the RT: shadows, reflections in glass, ice and water also from off screen | done |
 | 10 | Temporal accumulation for GI and light shafts, meshing on a worker thread | planned |
 
 RTCraft is meant to be the shader itself, so integration with Iris shader packs is not planned; it has its own

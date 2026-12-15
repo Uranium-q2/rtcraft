@@ -86,6 +86,8 @@ public final class RtShadows implements AutoCloseable {
 		layout(set = 0, binding = 22, std430) readonly buffer EntQuads { uint e[]; } eq;
 		layout(set = 0, binding = 23, rgba8) uniform readonly image2D entTex;
 
+		layout(set = 0, binding = 24) uniform sampler2D blockAtlas; // the game's block textures
+
 		vec2 entCorner(uint w) { return vec2(float(w & 0xFFFFu), float(w >> 16)) / 16.0; }
 
 		// texel of the entity quad at a hit: prim is the triangle, bc its barycentrics
@@ -110,21 +112,24 @@ public final class RtShadows implements AutoCloseable {
 			while (rayQueryProceedEXT(q)) {
 				if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
 				int prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
-				if (!self && eq.e[(prim >> 1) * 8 + 7] != 0u) continue;
+				if (!self && (eq.e[(prim >> 1) * 8 + 7] & 1u) != 0u) continue;
 				if (entTexel(prim, rayQueryGetIntersectionBarycentricsEXT(q, false)).a > 0.1) rayQueryConfirmIntersectionEXT(q);
 			}
 			return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
 		}
 
-		// Nearest entity hit: its distance (or -1), triangle and texture colour
-		float entHit(vec3 o, vec3 d, float tmin, float tmax, out int prim, out vec4 tex) {
+		// Nearest entity hit: its distance (or -1), triangle and texture colour. hidden: count the player's own body in
+		// first person too, which is not on screen
+		float entHit(vec3 o, vec3 d, float tmin, float tmax, bool hidden, out int prim, out vec4 tex) {
 			prim = 0;
 			tex = vec4(0.0);
 			rayQueryEXT q;
 			rayQueryInitializeEXT(q, entTlas, gl_RayFlagsNoneEXT, 0xFF, o, tmin, d, tmax);
 			while (rayQueryProceedEXT(q)) {
 				if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
-				if (entTexel(rayQueryGetIntersectionPrimitiveIndexEXT(q, false), rayQueryGetIntersectionBarycentricsEXT(q, false)).a > 0.1)
+				int c = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
+				if (!hidden && (eq.e[(c >> 1) * 8 + 7] & 2u) != 0u) continue;
+				if (entTexel(c, rayQueryGetIntersectionBarycentricsEXT(q, false)).a > 0.1)
 					rayQueryConfirmIntersectionEXT(q);
 			}
 			if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return -1.0;
@@ -467,7 +472,7 @@ public final class RtShadows implements AutoCloseable {
 				int prim;
 				vec4 tx;
 				float tol = 0.1 + dp * 0.004;
-				float t = dp < 64.0 ? entHit(eye + pc.cam.xyz, (P - eye) / max(dp, 1e-4), max(dp - tol, 0.0), dp + tol, prim, tx) : -1.0;
+				float t = dp < 64.0 ? entHit(eye + pc.cam.xyz, (P - eye) / max(dp, 1e-4), max(dp - tol, 0.0), dp + tol, false, prim, tx) : -1.0;
 				if (t > 0.0) {
 					n = entNormal(prim);
 					if (dot(n, P) > 0.0) n = -n;
@@ -534,7 +539,7 @@ public final class RtShadows implements AutoCloseable {
 					} else {
 						int ep;
 						vec4 et;
-						float te = entHit(o, dir, 0.02, REACH, ep, et);
+						float te = entHit(o, dir, 0.02, REACH, false, ep, et);
 						if (te > 0.0) occ += 1.0 - te / REACH;
 					}
 				}
@@ -568,7 +573,7 @@ public final class RtShadows implements AutoCloseable {
 						: fr.y < fr.z ? vec3(0, -sign(dir.y), 0) : vec3(0, 0, -sign(dir.z));
 					uvec2 ma = mt.addr[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)];
 					if (ma != uvec2(0u)) {
-						uint fd = (FaceMats(ma).m[rayQueryGetIntersectionPrimitiveIndexEXT(q, true) >> 1] >> 16) & 7u;
+						uint fd = (FaceMats(ma).m[(rayQueryGetIntersectionPrimitiveIndexEXT(q, true) >> 1) * 3] >> 16) & 7u;
 						if (fd > 0u) {
 							int ax = int(fd - 1u) >> 1;
 							nh = vec3(0.0);
@@ -835,7 +840,7 @@ public final class RtShadows implements AutoCloseable {
 			if (abs(t - dist) > 0.05 + dist * 0.003) return 0u; // a smaller block (torch, slab, plant) is what we see
 			uvec2 a = mt.addr[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)];
 			if (a == uvec2(0u)) return 0u;
-			uint m = FaceMats(a).m[rayQueryGetIntersectionPrimitiveIndexEXT(q, true) >> 1];
+			uint m = FaceMats(a).m[(rayQueryGetIntersectionPrimitiveIndexEXT(q, true) >> 1) * 3];
 			if ((m & 0x80000000u) == 0u) return 0u;
 			vec3 h = pc.cam.xyz + dir * t;
 			vec3 lp = h - floor(h - n0 * 0.01);           // 0..1 inside the block behind the face
@@ -1013,12 +1018,96 @@ public final class RtShadows implements AutoCloseable {
 			return max(f + (c - b) * (1.0 - layerAlpha(b, f)), 0.0);
 		}
 
+		// The colour a mirrored ray finds on screen at pixel sp, with the sun and shadow the RT pass gives that place
+		// (the picture itself still has the game's flat light at this point).
+		vec3 screenColour(ivec2 sp, vec3 n) {
+			float s = 0.0, w = 0.0;
+			for (int i = 0; i < 5; i++) {
+				ivec2 q = clamp(sp + ivec2(i == 1 ? 2 : i == 2 ? -2 : 0, i == 3 ? 2 : i == 4 ? -2 : 0), ivec2(0), pc.info.xy - 1);
+				vec4 m = imageLoad(maskImg, q);
+				if (i > 0 && dot(octDecode(m.ba), n) < 0.9) continue;
+				s += m.r * m.g;
+				w += 1.0;
+			}
+			s /= w;
+			float lit = pc.params.w * imageLoad(maskImg, sp).g * (1.0 - s) * clamp(dot(n, pc.light.xyz) * 1.5, 0.0, 1.0);
+			return texelFetch(colorTex, sp, 0).rgb * mix(vec3(1.0), mix(vec3(1.0), sunColor() * 1.12, 0.75), lit) * mix(vec3(1.0), RT_SHADOW_TINT, s);
+		}
+
+		// What a mirrored ray sees on a block. P0, o: its start relative to the camera and to the TLAS origin, t: how far
+		// it flew, trav: the way from the eye to the mirror, inst, prim: what it hit. Taken from the screen where the spot
+		// is visible there, else made up from the block's texture, the sun (with a shadow ray) and the lamps around.
+		vec3 blockReflect(vec3 P0, vec3 o, vec3 Rd, float t, float trav, int inst, int prim) {
+			vec3 hp = P0 + Rd * t, h = o + Rd * t;
+			vec3 n = -Rd, albedo = vec3(0.42, 0.40, 0.36);
+			float emit = 0.0;
+			uvec2 a = mt.addr[inst];
+			if (a != uvec2(0u)) {
+				int f = (prim >> 1) * 3;
+				uint m = FaceMats(a).m[f], sw = FaceMats(a).m[f + 1], tw = FaceMats(a).m[f + 2];
+				uint fd = (m >> 16) & 7u;
+				if (fd > 0u) {
+					int ax = int(fd - 1u) >> 1;
+					n = vec3(0.0);
+					n[ax] = Rd[ax] > 0.0 ? -1.0 : 1.0;
+				}
+				if (sw != 0u) {
+					vec3 an = abs(n);
+					vec3 lp = fract(h - n * 0.01);
+					// the way block models lay their textures on each side
+					vec2 st = an.y > 0.5 ? vec2(lp.x, n.y > 0.0 ? lp.z : 1.0 - lp.z)
+						: an.x > 0.5 ? vec2(n.x > 0.0 ? 1.0 - lp.z : lp.z, 1.0 - lp.y) : vec2(n.z > 0.0 ? lp.x : 1.0 - lp.x, 1.0 - lp.y);
+					int lg = int(sw >> 28), size = 1 << lg;
+					ivec2 at = ivec2(int(sw & 0x3FFFu), int((sw >> 14) & 0x3FFFu)) + clamp(ivec2(st * float(size)), ivec2(0), ivec2(size - 1));
+					int top = min(textureQueryLevels(blockAtlas) - 1, lg);
+					float perPixel = float(size) * (trav + t) / (float(pc.info.y) * 0.75 * max(abs(dot(Rd, n)), 0.15));
+					int lod = clamp(int(log2(max(perPixel, 1.0)) + 0.5), 0, top);
+					vec4 tx = texelFetch(blockAtlas, at >> lod, lod);
+					if (tx.a < 0.5) tx = texelFetch(blockAtlas, at >> top, top);
+					if (tx.a > 0.05) albedo = tx.rgb * vec3(float((tw >> 16) & 255u), float((tw >> 8) & 255u), float(tw & 255u)) / 255.0;
+				}
+				emit = float((tw >> 24) & 15u) / 15.0;
+			}
+			vec4 clip = inverse(pc.invViewProj) * vec4(hp, 1.0);
+			if (clip.w > 0.0) {
+				vec3 ndc = clip.xyz / clip.w;
+				if (all(lessThan(abs(ndc.xy), vec2(1.0)))) {
+					ivec2 sp = ivec2((ndc.xy * 0.5 + 0.5) * vec2(pc.info.xy));
+					float sd = texelFetch(depthTex, sp, 0).r;
+					// the same spot and the same side of the block, not its back seen in the mirror
+					if (abs(sd - ndc.z) <= 0.025 * max(ndc.z, 1e-5) && dot(octDecode(imageLoad(maskImg, sp).ba), n) > 0.3) return screenColour(sp, n);
+				}
+			}
+			float day = dayLevel(), nv = pc.uw.z;
+			float open = 1.0 - enclosure(h + n * 0.5);
+			float side = n.y > 0.5 ? 1.0 : n.y < -0.5 ? 0.5 : abs(n.x) > 0.5 ? 0.65 : 0.82; // the game's fixed side shading
+			vec3 skyL = vec3(mix(0.2, 1.0, open) * mix(0.16, 1.0, day));
+			float nl = dot(n, pc.light.xyz);
+			float sun = 0.0;
+			if (nl > 0.0 && open > 0.02 && pc.params.x > 0.01) {
+				rayQueryEXT q;
+				rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01, h + n * 0.02, 0.0, pc.light.xyz, 160.0);
+				while (rayQueryProceedEXT(q)) {}
+				if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT && !entBlocked(h + n * 0.02, pc.light.xyz, 0.03, 48.0, true))
+					sun = clamp(nl * 1.5, 0.0, 1.0);
+			}
+			skyL *= mix(mix(vec3(1.0), RT_SHADOW_TINT, pc.params.x), mix(vec3(1.0), sunColor() * 1.12, 0.75), sun);
+			vec3 light = max(skyL, vec3(max(0.03, 0.8 * nv))) * side;
+			if (open * day < 0.8) {
+				float shade, reach;
+				vec3 tint, ldir;
+				blockLights(h + n * 0.02, n, shade, tint, reach, ldir);
+				light += tint * clamp(reach * 1.5, 0.0, 1.0) * (1.0 - shade) * (1.0 - 0.6 * open * day) * 0.9;
+			}
+			return min(albedo * max(light, vec3(emit * 1.15)), vec3(1.2));
+		}
+
 		// An entity in the way of a mirrored ray (from P, rel: the same relative to the TLAS origin) that flew t blocks
 		// replaces what it saw: the shaded screen colour where the spot is visible, else its texture under the light there.
 		void entReflect(vec3 P, vec3 rel, vec3 Rd, float t, inout vec3 refl) {
 			int prim;
 			vec4 tex;
-			float te = entHit(rel, Rd, 0.0, min(t, 64.0), prim, tex);
+			float te = entHit(rel, Rd, 0.0, min(t, 64.0), true, prim, tex);
 			if (te < 0.0) return;
 			vec3 hp = P + Rd * te;
 			vec4 clip = inverse(pc.invViewProj) * vec4(hp, 1.0);
@@ -1027,7 +1116,10 @@ public final class RtShadows implements AutoCloseable {
 				if (all(lessThan(abs(ndc.xy), vec2(1.0)))) {
 					ivec2 sp = ivec2((ndc.xy * 0.5 + 0.5) * vec2(pc.info.xy));
 					float sd = texelFetch(depthTex, sp, 0).r;
-					if (abs(sd - ndc.z) <= 0.01 * max(ndc.z, 1e-5)) { refl = texelFetch(colorTex, sp, 0).rgb; return; }
+					vec3 sn = entNormal(prim);
+					if (dot(sn, Rd) > 0.0) sn = -sn;
+					if ((eq.e[(prim >> 1) * 8 + 7] & 2u) == 0u && abs(sd - ndc.z) <= 0.01 * max(ndc.z, 1e-5)
+						&& dot(octDecode(imageLoad(maskImg, sp).ba), sn) > 0.3) { refl = screenColour(sp, sn); return; }
 				}
 			}
 			int b = (prim >> 1) * 8;
@@ -1098,19 +1190,7 @@ public final class RtShadows implements AutoCloseable {
 				refl = mix(refl, NV_SEA * 1.2, 0.8 * nvDark);
 			} else {
 				tw = rayQueryGetIntersectionTEXT(q, true);
-				vec3 hp = P + Rd * tw;
-				// off screen: a dim guess, almost black inside rooms and caves
-				refl = mix(vec3(0.10, 0.12, 0.09), pc.sky.rgb * 0.35, 0.5) * mix(0.15, 1.0, max(dayLevel(), pc.uw.z))
-					* (1.0 - 0.9 * enclosure(hp + pc.cam.xyz - Rd * 0.5) * (1.0 - pc.uw.z));
-				vec4 clip = inverse(pc.invViewProj) * vec4(hp, 1.0);
-				if (clip.w > 0.0) {
-					vec3 ndc = clip.xyz / clip.w;
-					if (all(lessThan(abs(ndc.xy), vec2(1.0)))) {
-						ivec2 sp = ivec2((ndc.xy * 0.5 + 0.5) * vec2(pc.info.xy));
-						float sd = texelFetch(depthTex, sp, 0).r;
-						if (abs(sd - ndc.z) <= 0.06 * max(ndc.z, 1e-5)) refl = texelFetch(colorTex, sp, 0).rgb;
-					}
-				}
+				refl = blockReflect(P, rel, Rd, tw, tg, rayQueryGetIntersectionInstanceCustomIndexEXT(q, true), rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
 			}
 			if (ice) refl = mix(refl, vec3(dot(refl, LUMA)) * vec3(0.95, 1.0, 1.05), 0.6); // the sky in it is pale too
 			entReflect(P, rel, Rd, tw, refl);
@@ -1188,21 +1268,8 @@ public final class RtShadows implements AutoCloseable {
 			if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
 				float t = rayQueryGetIntersectionTEXT(q, true);
 				tWater = t;
-				vec3 hp = P + Rd * t;
-				vec4 clip = inverse(pc.invViewProj) * vec4(hp, 1.0);
-				// off-screen hit: a dim version of the sky it hides (at night a black patch would read as a shadow)
-				vec3 fallback = mix(skyReflection(Rd) * 0.55, mix(vec3(0.10, 0.12, 0.09), pc.sky.rgb * 0.35, 0.5), 0.3 * dayLevel());
-				refl = fallback;
-				if (clip.w > 0.0) {
-					vec3 ndc = clip.xyz / clip.w;
-					vec2 uv = ndc.xy * 0.5 + 0.5;
-					if (all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) {
-						ivec2 sp = ivec2(uv * vec2(pc.info.xy));
-						float sd = texelFetch(depthTex, sp, 0).r;
-						// the reflected hit is visible on screen: reuse its shaded colour (RT-guided screen-space lookup)
-						if (abs(sd - ndc.z) <= 0.06 * max(ndc.z, 1e-5)) refl = texelFetch(colorTex, sp, 0).rgb;
-					}
-				}
+				refl = blockReflect(P, rel + vec3(0.0, 0.03, 0.0), Rd, t, dist, rayQueryGetIntersectionInstanceCustomIndexEXT(q, true),
+					rayQueryGetIntersectionPrimitiveIndexEXT(q, true));
 				refl = mix(refl, skyReflection(Rd), smoothstep(60.0, 160.0, t)); // distant hits fade into the sky
 			}
 			refl = mix(refl, NV_SEA * 1.2, 0.9 * nvDark);
@@ -1534,6 +1601,42 @@ public final class RtShadows implements AutoCloseable {
 	 * Written into bloomB, which is free once the bloom blur is done.
 	 */
 	private static final String SHAFTS = COMMON + """
+		// Rays fanning out from the sun when looking towards it. Their pattern hangs on the sky around the sun, not on the
+		// screen, so it stays put while walking; whatever stands between a pixel and the sun cuts its rays off.
+		float sunRays(ivec2 p, float d) {
+			vec3 L = pc.light.xyz;
+			vec3 V = normalize(posAt(p, 1e-5) - posAt(p, 1.0));
+			float c = dot(V, L);
+			if (c < 0.3) return 0.0;
+			vec4 clip = inverse(pc.invViewProj) * vec4(L * 2000.0, 1.0);
+			if (clip.w <= 0.0) return 0.0;
+			vec2 sun = (clip.xy / clip.w * 0.5 + 0.5) * vec2(pc.info.xy);
+			// how much of the way to the sun is open sky, most of all close to it
+			const int N = 24;
+			float jit = ign(vec2(p) * 0.25 + vec2(31.0, 13.0));
+			float open = 0.0, ws = 0.0;
+			for (int i = 0; i < N; i++) {
+				float f = (float(i) + jit) / float(N);
+				ivec2 s = ivec2(mix(vec2(p), sun, f));
+				float w = 0.15 + f * f;
+				bool inside = all(greaterThanEqual(s, ivec2(0))) && all(lessThan(s, pc.info.xy));
+				if (!inside || texelFetch(depthTex, s, 0).r <= 0.0) open += w;
+				ws += w;
+			}
+			open /= ws;
+			float a = acos(clamp(c, -1.0, 1.0));
+			vec3 t1 = normalize(cross(L, vec3(0.0, 0.0, 1.0)));
+			vec3 b1 = cross(L, t1);
+			vec2 dir = vec2(dot(V, t1), dot(V, b1));
+			dir /= max(length(dir), 1e-4);
+			float time = pc.sky.w;
+			float n = 0.6 * vnoise(dir * 5.0 + vec2(time * 0.035, 40.0)) + 0.4 * vnoise(dir * 13.0 + vec2(80.0, time * 0.05));
+			float streak = smoothstep(0.3, 0.75, n);
+			// each ray has its own length; close to the disc they melt into one glow
+			float ray = mix(0.25, 1.0, mix(0.6, streak, smoothstep(0.02, 0.12, a))) * exp(-a * mix(7.0, 3.2, streak));
+			return ray * smoothstep(0.15, 0.95, open) * smoothstep(0.3, 0.6, c) * (d <= 0.0 ? 1.0 : 0.7);
+		}
+
 		void main() {
 			ivec2 q = ivec2(gl_GlobalInvocationID.xy);
 			ivec2 bs = (pc.info.xy + 3) / 4;
@@ -1601,7 +1704,7 @@ public final class RtShadows implements AutoCloseable {
 			float open = (1.0 - exp(-maxT * 0.012)) / 0.012;
 			float sub = 0.55 * open * smoothstep(0.0, 1.0, maxT / 64.0);
 			float k = d <= 0.0 ? 0.3 : 1.0;
-			imageStore(bloomB, q, vec4(acc * k, sub * k, 0.0, 1.0));
+			imageStore(bloomB, q, vec4(acc * k, sub * k, 0.0, sunRays(p, d)));
 		}
 		""";
 
@@ -1612,13 +1715,13 @@ public final class RtShadows implements AutoCloseable {
 			ivec2 i0 = ivec2(floor(f));
 			vec2 fr = fract(f);
 			// 6x6 quarter-res taps with tent weights over a 3x wider footprint: smooths the per-pixel step jitter
-			vec3 s = vec3(0.0);
+			vec4 s = vec4(0.0);
 			float ws = 0.0;
 			for (int y = -2; y <= 3; y++) {
 				for (int x = -2; x <= 3; x++) {
 					vec2 dd = vec2(float(x), float(y)) - fr;
 					float w = max(0.0, 1.0 - abs(dd.x) / 3.0) * max(0.0, 1.0 - abs(dd.y) / 3.0);
-					s += imageLoad(bloomB, clamp(i0 + ivec2(x, y), ivec2(0), bs - 1)).rgb * w;
+					s += imageLoad(bloomB, clamp(i0 + ivec2(x, y), ivec2(0), bs - 1)) * w;
 					ws += w;
 				}
 			}
@@ -1642,7 +1745,7 @@ public final class RtShadows implements AutoCloseable {
 			float phase = hg / sqrt(1.0 + hg * hg / (0.45 * 0.45)) + 0.003;
 			// low sun: longer, warmer rays; rain thickens the air
 			float density = 0.006 * mix(2.6, 1.0, smoothstep(0.04, 0.45, pc.light.y)) * (1.0 + 2.0 * pc.world.w);
-			return sunColor() * acc * phase * density * pc.params.x * RT_SUN_SHAFTS;
+			return sunColor() * (acc * phase * density + s.w * 0.3) * pc.params.x * RT_SUN_SHAFTS;
 		}
 
 		vec3 bloomAt(ivec2 p) {
@@ -1727,7 +1830,7 @@ public final class RtShadows implements AutoCloseable {
 				throw new IllegalStateException("GPU allows only " + props.limits().maxPushConstantsSize() + " bytes of push constants");
 			}
 
-			VkDescriptorSetLayoutBinding.Buffer b = VkDescriptorSetLayoutBinding.calloc(24, stack);
+			VkDescriptorSetLayoutBinding.Buffer b = VkDescriptorSetLayoutBinding.calloc(25, stack);
 			int[] types = {
 				VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
 				VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
@@ -1738,7 +1841,8 @@ public final class RtShadows implements AutoCloseable {
 				VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
 				VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
 				VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-				VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+				VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+				VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
 			for (int i = 0; i < types.length; i++) {
 				b.get(i).binding(i).descriptorType(types[i]).descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT);
 			}
@@ -1748,7 +1852,7 @@ public final class RtShadows implements AutoCloseable {
 			int sets = 32;
 			VkDescriptorPoolSize.Buffer ps = VkDescriptorPoolSize.calloc(4, stack);
 			ps.get(0).type(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(sets * 2);
-			ps.get(1).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(sets * 6);
+			ps.get(1).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(sets * 7);
 			ps.get(2).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(sets * 12);
 			ps.get(3).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(sets * 4);
 			check(vkCreateDescriptorPool(this.dev, VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
@@ -2091,7 +2195,7 @@ public final class RtShadows implements AutoCloseable {
 			VkWriteDescriptorSetAccelerationStructureKHR asWrite = VkWriteDescriptorSetAccelerationStructureKHR.calloc(stack)
 				.sType$Default().pAccelerationStructures(stack.longs(world.tlas()));
 			preparePbr();
-			VkWriteDescriptorSet.Buffer wr = VkWriteDescriptorSet.calloc(24, stack);
+			VkWriteDescriptorSet.Buffer wr = VkWriteDescriptorSet.calloc(25, stack);
 			wr.get(0).sType$Default().pNext(asWrite.address()).dstSet(set).dstBinding(0)
 				.descriptorType(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(1);
 			wr.get(1).sType$Default().dstSet(set).dstBinding(1).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(1)
@@ -2147,6 +2251,10 @@ public final class RtShadows implements AutoCloseable {
 				.descriptorType(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(1);
 			wr.get(22).sType$Default().dstSet(set).dstBinding(22).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1)
 				.pBufferInfo(VkDescriptorBufferInfo.calloc(1, stack).buffer(this.entities.quadBuffer()).offset(0).range(VK_WHOLE_SIZE));
+			var blocks = (VulkanGpuTextureView) Minecraft.getInstance().getTextureManager()
+				.getTexture(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS).textureView();
+			wr.get(24).sType$Default().dstSet(set).dstBinding(24).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(1)
+				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).sampler(this.sampler).imageView(blocks.vkImageView()).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
 			wr.get(23).sType$Default().dstSet(set).dstBinding(23).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1)
 				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).imageView(this.entities.atlasView()).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
 			vkUpdateDescriptorSets(this.dev, wr, null);

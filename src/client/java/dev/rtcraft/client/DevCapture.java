@@ -59,6 +59,11 @@ final class DevCapture {
 		// sun shafts: low sun behind the autumn forest
 		SHOTS.add(new Shot("rtcraft-o-shafts", "time set 11800", true, 0));
 		SHOTS.add(new Shot("rtcraft-o-shafts", "tp @p 11.5 80 -30.5 90 -6", true, 0));
+		// rays around the sun in the middle of the day: open sky, then behind trees
+		SHOTS.add(new Shot("rtcraft-o-sunrays-day", "time set 9000", true, 0));
+		SHOTS.add(new Shot("rtcraft-o-sunrays-day", "tp @p 11.5 80 -30.5 90 -38", true, 0));
+		SHOTS.add(new Shot("rtcraft-o-sunrays-trees", "time set 11000", true, 0));
+		SHOTS.add(new Shot("rtcraft-o-sunrays-trees", "tp @p -6.5 66 -27.5 90 -14", true, 0));
 		SHOTS.add(new Shot("rtcraft-o-shafts-morning", "time set 300", true, 0));
 		SHOTS.add(new Shot("rtcraft-o-shafts-morning", "tp @p -20.5 80 -40.5 -90 -6", true, 0));
 		// coloured lights in a dark stone hall, torch in hand
@@ -153,10 +158,16 @@ final class DevCapture {
 			"summon sheep 72 161 -52 {NoAI:1b,Rotation:[60f,0f]}", "item replace entity @p weapon.mainhand with diamond_sword",
 			"tp @p 69.5 161 -48.5 180 12"};
 		for (String c : mobs) SHOTS.add(new Shot("rtcraft-y-mobs", c, true, 0));
+		// looking down at one's own feet: only a soft shadow there, no black box
+		SHOTS.add(new Shot("rtcraft-y-mobs-feet", "tp @p 69.5 161 -51.5 200 88", true, 0));
 		SHOTS.add(new Shot("rtcraft-y-mobs-ice", "tp @p 69.5 161 -44.5 180 35", true, 0));
 		SHOTS.add(new Shot("rtcraft-y-mobs-mask", null, true, 1));
 		SHOTS.add(new Shot("rtcraft-y-mobs-mirror", "tp @p 71.5 161 -55.2 180 0", true, 0));
+		// things that are only behind the player, in dark glass: their textures and light must be right
+		for (String c : new String[] {"fill 64 161 -46 66 163 -46 bricks", "fill 68 161 -46 70 163 -46 oak_log", "fill 72 161 -46 73 162 -46 grass_block",
+			"setblock 75 161 -46 chest", "setblock 67 161 -46 glowstone", "tp @p 70.5 161 -54.5 180 0"}) SHOTS.add(new Shot("rtcraft-y-mobs-behind", c, true, 0));
 		SHOTS.add(new Shot("rtcraft-y-mobs-night", "time set 18000", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-mobs-behind-night", null, true, 0));
 		SHOTS.add(new Shot("rtcraft-y-mobs-night", "setblock 70 161 -51 lantern", true, 0));
 		SHOTS.add(new Shot("rtcraft-y-mobs-night", "tp @p 69.5 163 -45.5 180 25", true, 0));
 		SHOTS.add(new Shot("rtcraft-y-mobs-nv", "effect give @p night_vision 30 0 true", true, 0));

@@ -911,9 +911,11 @@ public final class WorldAccel implements AutoCloseable {
 		net.minecraft.core.Direction.UP, net.minecraft.core.Direction.NORTH, net.minecraft.core.Direction.SOUTH};
 	private final net.minecraft.util.RandomSource modelRandom = net.minecraft.util.RandomSource.create();
 	private final List<net.minecraft.client.renderer.block.dispatch.BlockStateModelPart> modelParts = new ArrayList<>();
+	private static final int FACE_WORDS = 3;
 
 	/**
-	 * One word per mesh face: bits 16..18 its direction + 1 (0: slanted), for the normal at a ray's hit point; bit 31 set when the face has LabPBR maps, bits 0..11 the texture array layer, bits 12..14
+	 * {@link #FACE_WORDS} words per mesh face. The second: its texture ({@link BlockGeometry#faceSprite}); the third: its
+	 * tint, with the block's light level in bits 24..27. The first: bits 16..18 its direction + 1 (0: slanted), for the normal at a ray's hit point; bit 31 set when the face has LabPBR maps, bits 0..11 the texture array layer, bits 12..14
 	 * how the face's (s, t) maps to the texture's (u, v): bit 12 swaps s and t, bit 13 flips u, bit 14 flips v.
 	 * (s, t) are the in-block coordinates along the face plane: X faces (z, y), Y faces (x, z), Z faces (x, y).
 	 * The model is looked up with the same random seed as the chunk renderer, so random rotations match.
@@ -921,21 +923,24 @@ public final class WorldAccel implements AutoCloseable {
 	private int[] faceMaterials(long key, SectionMesher.Mesh mesh) {
 		boolean pbr = PbrMaterials.current().count() > 0;
 		var models = Minecraft.getInstance().getModelManager().getBlockStateModelSet();
-		int[] out = new int[mesh.faces().length];
+		int count = mesh.faces().length;
+		int[] out = new int[count * FACE_WORDS];
 		int bx = SectionPos.x(key) << 4, by = SectionPos.y(key) << 4, bz = SectionPos.z(key) << 4;
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		int lastVoxel = -1;
-		for (int i = 0; i < out.length; i++) {
+		for (int i = 0; i < count; i++) {
 			int packed = mesh.faces()[i];
 			int voxel = packed & 0xFFF;
 			int f = packed >> 12 & 7;
 			int dir = (f + 1 & 7) << 16;
-			if (!pbr || (packed & BlockGeometry.PART_FACE) != 0) {
-				out[i] = dir;
-				continue;
-			}
 			int x = voxel & 15, y = voxel >> 4 & 15, z = voxel >> 8 & 15;
 			BlockState bs = this.snapStates[(y * 16 + z) * 16 + x];
+			out[i * FACE_WORDS + 1] = GEOMETRY.faceSprite(bs, f);
+			out[i * FACE_WORDS + 2] = GEOMETRY.faceTint(bs, f, this.level, pos.set(bx + x, by + y, bz + z)) | bs.getLightEmission() << 24;
+			if (!pbr || (packed & BlockGeometry.PART_FACE) != 0) {
+				out[i * FACE_WORDS] = dir;
+				continue;
+			}
 			if (voxel != lastVoxel) {
 				lastVoxel = voxel;
 				pos.set(bx + x, by + y, bz + z);
@@ -955,7 +960,7 @@ public final class WorldAccel implements AutoCloseable {
 				}
 				if (m != 0) break;
 			}
-			out[i] = m | dir;
+			out[i * FACE_WORDS] = m | dir;
 		}
 		return out;
 	}
