@@ -66,6 +66,7 @@ public final class RtShaderPack {
 
 				@Override
 				protected void apply(State loaded, PreparableReloadListener.SharedState shared) {
+					EntityAccel.resourcesReloaded();
 					if (!loaded.equals(state) || rejected != null) {
 						state = loaded;
 						rejected = null;

@@ -16,13 +16,16 @@ All code is client-side, in `src/client/java/dev/rtcraft/client/`.
 | `rt/RtContext.java` | Global RT state: availability flag, `WorldAccel` instance, `fail()` kill switch. |
 | `rt/RtSelfTest.java` | One-triangle BLAS/TLAS + compute ray query, run once at device creation. |
 | `rt/WorldAccel.java` | World acceleration structure: section BLAS management and per-tick TLAS. |
-| `rt/SectionMesher.java` | Padded 18³ occupancy grid → exposed cube faces (section-local coordinates). |
+| `rt/SectionMesher.java` | Padded 18³ occupancy grid → exposed cube faces, plus the partial blocks (section-local coordinates). |
+| `rt/BlockGeometry.java` | What a block looks like to the rays, from its baked model; light and glass colours of modded blocks. |
+| `rt/EntityAccel.java` | Mobs, players and items for the rays: per-frame BLAS + TLAS, texture atlas. |
+| `mixin/SpriteContentsAccessor.java` | Reads the pixels of block textures (cut-out holes, colours). |
 | `rt/RtProbe.java` | Debug compute pass that traces one ray and reads back the hit distance. |
 | `rt/GpuAlloc.java` | VMA allocator with buffer device address; `DEVICE` / `UPLOAD` / `READBACK` buffers. |
 | `rt/VkMem.java` | Raw Vulkan buffer helper (used by the self-test) and `check()` for `VkResult`. |
 | `rt/ShaderCompiler.java` | GLSL → SPIR-V 1.4 with the shaderc library bundled with Minecraft. |
 | `rt/RtShadows.java` | Ray traced sun/moon shadow pass on the main render target. |
-| `mixin/LevelRendererMixin.java` | Runs the shadow pass after the level frame graph. |
+| `mixin/LevelRendererMixin.java` | Copies colour and depth before translucent terrain; runs the RT passes after the level frame graph. |
 | `mixin/GameRendererMixin.java` | Captures the level projection matrix. |
 | `DevCapture.java` | `runRtCapture` helper: before/after and debug screenshots. |
 | `rt/RtConfig.java` | Player switches (RT graphics, RT water), saved to `config/rtcraft.properties`. |
@@ -57,11 +60,16 @@ the `VkDeviceCreateInfo`, so `vkDevice.getCapabilities()` reflects the extension
    columns (border faces may change). Chunk unload queues removal. Block updates mark the section
    and the neighbour across any face the block touches. When the client switches levels, all state
    is reset and the loaded chunks around the player are scanned again.
-2. **Snapshot.** For a dirty section within the RT radius, block occupancy (`!isAir && canOcclude`)
-   is copied into an 18³ grid: the section plus a one-voxel border from the 6 face neighbours.
+2. **Snapshot.** For a dirty section within the RT radius, occupancy by full opaque cubes and leaves
+   (`BlockGeometry.kind` = `CUBE`) is copied into an 18³ grid: the section plus a one-voxel border from the 6 face neighbours.
    Unloaded neighbours count as solid (no faces), the space above the world counts as air.
 3. **Meshing.** Every solid voxel emits a quad for each face whose neighbour is empty. Fully buried
-   sections produce no triangles and get no BLAS.
+   sections produce no triangles and get no BLAS. Blocks of kind `PART` (slabs, stairs, fences, walls, doors,
+   bars, modded furniture and machines) add the quads of their baked model, picked with the chunk renderer's
+   seed so random variants match. Cut-out textures are read at 16 texels per block and only their opaque
+   rectangles are emitted. Blocks drawn by a block entity renderer add the boxes of their outline shape.
+   Nothing is listed by name, so blocks from other mods work the same way. A resource reload rebuilds all
+   sections, because models may have changed.
 4. **BLAS build.** Vertices and indices go to upload buffers, sizes are queried, storage is allocated,
    and all builds of the tick are recorded into one command buffer with one shared scratch buffer.
    The tick budget is 3 ms of meshing or 64 sections, nearest first.
@@ -95,7 +103,8 @@ the GUI. `GameRendererMixin` captures the exact level projection, including view
 3. **Shader.** For each pixel: world position from depth and the inverse view-projection, normal from the
    neighbouring depths (snapped to the block axes when close), then `shadowRays` rays inside a cone around
    the light direction (sun, or moon at night, as in `SkyRenderer`). Back faces trace too, so solid blocks
-   shadow their own far side while grass and entities, which are not in the TLAS, stay lit.
+   shadow their own far side while grass, which is not in the TLAS, stays lit.
+   Mobs take the normal of their model from a short ray into the entity TLAS.
 4. **Sky exposure.** `WorldAccel` keeps a heightmap of the highest roof block per column (leaves ignored).
    Pixels more than a few blocks below it get no sun shadow: vanilla sky light already darkens them and
    torch light must not be shadowed by the sun.
@@ -106,13 +115,51 @@ the GUI. `GameRendererMixin` captures the exact level projection, including view
 
 ## Ray traced water
 
-Water does not write depth, so on water pixels the depth buffer holds the bottom. The heightmap buffer has a
+The resolve pass works with the depth of the surface behind the water (see *Looking through glass and water*), so on
+water pixels it knows the bottom. The heightmap buffer has a
 second plane with the water surface height per column. If the depth point lies below that surface, the view
 ray is intersected with the surface plane. At that point the resolve pass builds a normal from six moving
 waves (calmer with distance), traces a reflection ray through the TLAS (up to 160 blocks), and takes the
 colour of the hit from the screen when it is visible, else from a dim fallback that fades into the sky
 colour. The reflection is mixed in with Schlick Fresnel, and a sun glint is added where the surface is not
 in shadow. The effect fades out at the edge of the traced area.
+
+## Looking through glass and water
+
+Translucent terrain (stained glass, water seen from below) writes depth. Lighting the pane instead of the view behind
+it put the pane's own shadow, AO and noise over everything seen through it, so the order is:
+
+1. `LevelRendererMixin` splits the level's render pass just before translucent terrain, and `RtShadows` copies the
+   opaque colour and depth. The copy is skipped when the RT passes are off.
+2. The SURFACE compute pass runs first and picks the surface to light for each pixel: the opaque one behind the glass or
+   water, or the front one where the layer is nearly opaque. It writes `surfDepth`, `surfColor` and `motionDepth`.
+3. TRACE, the blurs and RESOLVE light that surface. `addLayer` in RESOLVE then lays the glass back over the result: the
+   layer's alpha is estimated from the colours with and without it (`layerAlpha`).
+4. DLSS motion vectors use `motionDepth`, so the view behind clear glass moves correctly. While DLSS is on, the ray
+   noise also changes every frame; a fixed pattern would be rebuilt by DLSS as dots.
+5. `glassReflect` finds the nearest pane along the view ray in the glass BLASes (clear glass included, coloured white),
+   then traces the mirrored ray. Its result is mixed in by angle: faint from straight on, strong at low angles.
+
+The heightmap keeps two water surfaces per column, so the sea under a raised pool is still shaded as water. Past the
+traced area `farWater` continues the water level found at its edge.
+
+Ice has its own bit in the glass words: `glassReflect` gives it a stronger, slightly uneven mirror and takes most of the
+blue out.
+
+## Mobs and players
+
+1. `LevelRendererMixin` calls `captureEntities` before the game submits its own features. `EntityAccel` extracts and
+   submits every entity within 48 blocks (64 at most, also the local player and those off screen) into a
+   `SubmitNodeCollector` that keeps the quads of models, armour and items. This works for modded entities; a renderer that
+   throws is left out and logged once.
+2. Quads with their texture corners, tint, light and normal go into a buffer. They are built into one BLAS in a TLAS of
+   its own every frame, so the world's TLAS still needs only one rebuild per tick.
+3. Entity textures are copied on the GPU into a 2048² atlas image, used for cut-out holes and for colours in reflections.
+   `TextureResourcesMixin` adds the copy usage to textures loaded from images.
+4. `entBlocked` is tested by the sun, AO, block light and hand light rays. The held light ignores the local player.
+   `entReflect` puts entities into the reflections of water, glass and ice: the screen colour where the spot is visible,
+   else its texture under the light there.
+5. `SubmitNodeCollectionMixin` removes the game's round shadow under mobs while these shadows are on.
 
 ## Look (stage 4)
 
@@ -161,8 +208,8 @@ NVIDIA DLSS Super Resolution replaces the built-in upscaler when the player pick
 
 ## Built-in packs
 
-`RtPacks` registers two resource packs that live in the jar (`src/client/resources/resourcepacks`) with Fabric's
-`ResourceLoader.registerBuiltinPack`, both enabled by default:
+`RtPacks` registers resource packs that live in the jar (`src/client/resources/resourcepacks`) with Fabric's
+`ResourceLoader.registerBuiltinPack`. Enabled by default:
 
 - `smooth_font`, `smooth_font_round`, `smooth_font_lato` each replace `minecraft:font/default` with a TrueType
   provider (Fira Sans Medium, Varela Round, Lato Bold; oversampled) in front of the vanilla bitmap fonts, which stay
@@ -170,6 +217,8 @@ NVIDIA DLSS Super Resolution replaces the built-in upscaler when the player pick
 - `clear_water` replaces the water textures with a flat light grey at alpha 0.35. That removes the stripe pattern
   everywhere, and the RT water shader subtracts exactly this known layer (tinted by the default water colour)
   before applying its own absorption, reflection and glint. The RT Water switch turns this pack on and off with it.
+- `clear_glass` replaces the glass textures (plain, stained, tinted) with a flat tint and a thin edge. The white
+  streaks of the vanilla texture are single pixels that read as dots over the view.
 
 ## Under water
 
@@ -185,8 +234,7 @@ particles, which that fog used to hide.
 ## Global illumination
 
 TRACE shoots 2 cosine-distributed rays (24 blocks) from every block face. At a hit, the face normal comes from the
-grid (blocks are axis aligned and the TLAS origin is block aligned, so the hit lies on the plane closest to a whole
-number), a shadow ray checks whether the sun reaches that face, and its colour is read from the screen when the hit
+mesh's per-face data word (axis and flags, written by the mesher), a shadow ray checks whether the sun reaches that face, and its colour is read from the screen when the hit
 point is visible there (projected with the inverse of `invViewProj` and checked against the depth buffer), or a
 neutral albedo otherwise. The bounce goes into `aoImg.gba`. RESOLVE filters it with the same edge-aware weights as
 AO plus a second, wider ring of taps (stride 3), and adds `colour × GI`, strongest where the pixel gets no direct sun.
@@ -197,7 +245,7 @@ Off switch: `RtConfig.gi`; strength: `-Drtcraft.giStrength` or a shader pack's `
 `RtShaderPack` registers a client reload listener. On every resource reload it reads `assets/rtcraft/shaderpack/`
 from the active resource packs (top-most file wins): `settings.properties` and the hook files `common.glsl`,
 `grade.glsl`, `sky.glsl`, `surface.glsl`, `water.glsl`. When the result differs, a generation counter goes up;
-`RtShadows.render` notices, recompiles all six passes (about 150–600 ms, once), waits for the GPU and swaps the
+`RtShadows.render` notices, recompiles all eight passes (about 150–600 ms, once), waits for the GPU and swaps the
 pipelines. Each pass's source has a marker at the end of COMMON, replaced by:
 
 1. the pack's `#define`s (`saturation` → `RT_SATURATION`, `r, g, b` → `vec3`) and `RT_HAS_<HOOK>` for each hook file;
@@ -225,5 +273,4 @@ them at the bottom of the Video Settings screen.
 ## Next
 
 - Temporal accumulation (reprojected history) for GI, AO and the light shafts: fewer rays for the same smoothness.
-- Entities and the player in the TLAS, so they cast RT shadows and appear in reflections off screen.
-- Partial blocks (slabs, stairs, fences, glass) in the section meshes; meshing on a worker thread.
+- Section meshing on a worker thread; PBR maps on partial blocks.

@@ -22,7 +22,7 @@ final class RtProbe implements AutoCloseable {
 
 		void main() {
 			rayQueryEXT q;
-			rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01,
+			rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0x01,
 				pc.origin.xyz, 0.0, pc.dir.xyz, pc.dir.w);
 			while (rayQueryProceedEXT(q)) {}
 			if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {

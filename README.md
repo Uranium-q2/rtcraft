@@ -12,9 +12,10 @@ Client-side only. Works on servers like any other rendering mod.
 
 > **Status:** early development, but already a full built-in shader: ray traced shadows, ambient
 > occlusion, one-bounce global illumination, coloured light from torches, lanterns and other light blocks
-> (and from the one in your hand), dark caves, sun rays, mirror-like water, under-water light shafts and
-> custom sky with moon phases, LabPBR materials from resource packs, wet surfaces in rain, bloom and
-> DLSS (verified on an RTX 5070). No shader pack and no Iris needed. See the roadmap below.
+> (and from the one in your hand), dark caves, sun rays, mirror-like water, under-water light shafts, stained
+> glass that colours the sunlight, a custom sky with moon phases, LabPBR materials from resource packs, wet
+> surfaces in rain, bloom and DLSS (verified on an RTX 5070). Mobs, players and blocks added by other mods are ray traced too.
+> No shader pack and no Iris needed. See the roadmap below.
 
 ## How it works
 
@@ -24,9 +25,9 @@ Client-side only. Works on servers like any other rendering mod.
    support simply skip it and the game runs unchanged.
 2. **Self-test.** Right after the device is created, a one-triangle BLAS/TLAS is built and a compute
    shader traces two rays against it. RT stays off unless both rays return the expected result.
-3. **World acceleration structure.** Every 16×16×16 section around the player is meshed from block
-   occupancy (exposed faces only, including culling against neighbouring sections) and built into its
-   own BLAS. A TLAS is rebuilt every client tick, relative to the player's section so it keeps full
+3. **World acceleration structure.** Every 16×16×16 section around the player is turned into triangles and
+   built into its own BLAS. Full blocks and leaves give their exposed faces; slabs, stairs, fences, doors and
+   other partial blocks give the shape of their block model, with the holes in cut-out textures left open. A TLAS is rebuilt every client tick, relative to the player's section so it keeps full
    float precision far from the world origin. Block changes rebuild only the affected sections.
    Geometry comes from the world itself, not from the renderer, so it works the same with vanilla
    rendering and with Sodium.
@@ -35,7 +36,13 @@ Client-side only. Works on servers like any other rendering mod.
    Shadowed surfaces get darker and cooler, lit ones slightly warmer. Pixels under a roof (caves, houses)
    are left to vanilla lighting, so torch-lit areas are never darkened by the sun. At night the moon casts
    faint shadows. With an Iris shader pack active, the pass is skipped.
-5. **Probe.** A debug compute shader traces a ray straight down from the player's eye every 5 seconds
+5. **Glass and water.** The picture is copied before see-through blocks are drawn, so light, shadows and GI are
+   worked out for what is *behind* a pane or the water surface, and the glass is then laid back over it, with a ray
+   traced reflection of the surroundings. Ice reflects nearly as much as water does.
+6. **Mobs and players.** Every frame the entities within 48 blocks, your own character included, are turned into
+   triangles with their armour and held items. They cast shadows from the sun, the moon and block light, and show up in
+   glass, ice and water even when they are off screen.
+7. **Probe.** A debug compute shader traces a ray straight down from the player's eye every 5 seconds
    and compares the GPU hit distance with a CPU reference (logged as `MATCH` / `MISMATCH`).
 
 GPU memory is managed with RTCraft's own VMA allocator (buffer device address enabled), separate from
@@ -56,15 +63,18 @@ is never blocked waiting for RT work.
 | 7 | RTCraft shader packs: resource packs that restyle the built-in look (values + GLSL hooks), recompiled on reload | done |
 | 8 | Lighting like path-traced renders: coloured light per light block (torch, soul, copper, redstone, amethyst, sculk, froglights...), light from the held item with RT shadows, dark caves and interiors, volumetric sun rays, sunlight through windows into interiors, coloured light through stained glass, moon with phases, faint moonlight shadows | done |
 | 9 | LabPBR materials from resource packs: normal maps, smoothness/metal, emission, sky reflections and specular highlights from the sun, torches and the held light; wet glossy surfaces in rain | done (full blocks) |
-| 10 | Temporal accumulation for GI and light shafts, entities and the player in the TLAS (so they cast RT shadows and show up in reflections off screen), partial blocks (slabs, stairs, fences, glass), meshing on a worker thread | planned |
+| 9b | Partial blocks (slabs, stairs, fences, walls, doors, bars, chests) and blocks from other mods in the RT geometry; a clean view through glass and under water | done |
+| 9c | Mobs and players (the local one too) in the RT: shadows, reflections in glass, ice and water also from off screen | done |
+| 10 | Temporal accumulation for GI and light shafts, meshing on a worker thread | planned |
 
 RTCraft is meant to be the shader itself, so integration with Iris shader packs is not planned; it has its own
 shader packs instead (see below). When an Iris shader pack is active, RTCraft's passes step aside.
 
 Known limitations of the current geometry:
 
-- Full opaque blocks and leaves are included. Fences, slabs, stairs, glass and other partial blocks
-  do not cast RT shadows yet; entities receive shadows but do not cast them.
+- Thin things without a body (torches, plants, rails) cast no shadows, and neither do particles and falling blocks.
+- Mobs farther than 48 blocks away cast no shadow, and bounced light (GI) does not see mobs.
+- Blocks drawn by special renderers (chests, some modded machines) are traced as the boxes of their outline.
 - Section meshing runs on the client thread with a 3 ms per-tick budget; it should move to a worker.
 - RT radius is 8 chunks (`-Drtcraft.radius=<chunks>`).
 
@@ -98,8 +108,9 @@ smooth, anti-aliased one: Fira Sans, Varela Round or Lato (all SIL Open Font Lic
 font. With shaders on, water has depth (it fades to green-teal within a few blocks), mirror-like ray traced
 reflections and a bright sun glint; under water the view darkens with depth and the sun shines through the waves
 in ray traced light shafts (night vision and conduit power still brighten it as in vanilla). Everything is saved to `config/rtcraft.properties`;
-Smooth Text and the clear water texture used by the shaders are built-in resource packs, so they also show up (and
-can be switched) in the Resource Packs screen.
+Smooth Text, the clear water texture used by the shaders and **Clear Glass** (glass without the white streaks, which
+look like dots from a distance) are built-in resource packs, so they also show up (and can be switched) in the
+Resource Packs screen.
 
 Advanced settings are JVM flags:
 
@@ -133,6 +144,12 @@ blocks reflect the sky and show highlights, and emissive parts glow. Free exampl
 Vanilla Mashup PBR, Vibrant PBR (Modrinth). Packs are never bundled with RTCraft. Maps apply to full blocks
 for now (the same blocks that are in the RT geometry).
 
+### Blocks from other mods
+
+Nothing has to be configured. RTCraft reads the block models and textures that are loaded in the game, so blocks from
+other mods (and from resource packs that change models) cast RT shadows in their real shape. Modded lamps light the
+surroundings in the colour of their texture, and modded coloured glass tints the sunlight that passes through it.
+
 ## RTCraft DLSS (separate mod)
 
 [dlss-mod/](dlss-mod/) is a small stand-alone mod that adds only **DLSS Super Resolution** to vanilla Minecraft
@@ -153,8 +170,22 @@ native\dlss\build.cmd   # optional, Windows: builds the DLSS bridge into build/n
 ./gradlew runRtCapture   # same, saves before/after and debug screenshots to run/screenshots, then quits
 ```
 
+`runRtCapture` also loads the small test mod in `src/testmod` (a lamp, coloured glass, a table and a lattice) to check
+blocks from other mods; it is never part of the released jar. If `run/capture-only.txt` exists, only scenes whose name
+starts with one of its lines are captured.
+
 Watch the log for `RTCraft` lines: the self-test result and the periodic `RT world:` stats with the
 probe result.
+
+### Native files in the jar
+
+| File | Where it comes from |
+|---|---|
+| `rtcraft_dlss.dll` | RTCraft's own bridge to DLSS. Source: [native/dlss/rtcraft_dlss.cpp](native/dlss/rtcraft_dlss.cpp) |
+| `nvngx_dlss.dll` | NVIDIA DLSS 310.9.16, unmodified, from [NVIDIA/DLSS, tag v310.9.16](https://github.com/NVIDIA/DLSS/tree/v310.9.16/lib/Windows_x86_64/rel) |
+
+[The build workflow](.github/workflows/build.yml) compiles the bridge, checks the SHA-256 of NVIDIA's file, builds both
+mods and publishes the jars with their checksums. Licences of everything bundled are in [NOTICE.md](NOTICE.md).
 
 ## Shader packs
 
@@ -170,4 +201,5 @@ licences generally forbid redistribution.
 
 ## License
 
-LGPL-3.0-or-later. See `COPYING` and `COPYING.LESSER`.
+LGPL-3.0-or-later. See `COPYING` and `COPYING.LESSER`. Bundled third-party files keep their own licences, listed in
+[NOTICE.md](NOTICE.md); in particular, NVIDIA's `nvngx_dlss.dll` is not covered by the LGPL.

@@ -106,6 +106,72 @@ final class DevCapture {
 			"tp @p 102.5 122 -55.5 -90 28"};
 		for (String c : glass) SHOTS.add(new Shot("rtcraft-t-glass", c, true, 0));
 		SHOTS.add(new Shot("rtcraft-t-glass-vanilla", null, false, 0));
+		// the view through glass and water, at the render scale people play with (DLSS performance): whatever is behind
+		// the glass must look like it does without the glass, only tinted (no shadow of the pane, no dots on it)
+		String[] view = {"#dlss:performance", "time set 2500", "fill 5 92 -38 18 96 -38 air",
+			"fill 5 92 -38 7 96 -38 red_stained_glass", "fill 8 92 -38 10 96 -38 light_blue_stained_glass",
+			"fill 13 92 -38 15 96 -38 lime_stained_glass_pane", "fill 16 92 -38 18 96 -38 glass",
+			"tp @p 11.5 92.5 -42.5 0 22"};
+		for (String c : view) SHOTS.add(new Shot("rtcraft-u-view-glass", c, true, 0));
+		SHOTS.add(new Shot("rtcraft-u-view-open", "fill 5 92 -38 18 96 -38 air", true, 0));
+		SHOTS.add(new Shot("rtcraft-v-under-up", "tp @p 32.5 128 -58.5 45 -50", true, 0));
+		SHOTS.add(new Shot("rtcraft-v-under-glass", "fill 26 124 -54 38 130 -54 yellow_stained_glass", true, 0));
+		SHOTS.add(new Shot("rtcraft-v-under-glass", "tp @p 32.5 126 -58.5 0 5", true, 0));
+		SHOTS.add(new Shot("rtcraft-v-under-glass-out", "fill 26 124 -54 38 130 -54 water", true, 0));
+		SHOTS.add(new Shot("rtcraft-v-over-water-glass", "fill 26 138 -66 38 138 -54 magenta_stained_glass", true, 0));
+		SHOTS.add(new Shot("rtcraft-v-over-water-glass", "tp @p 32.5 141 -67.5 0 45", true, 0));
+		SHOTS.add(new Shot("rtcraft-v-over-water-glass-off", "fill 26 138 -66 38 138 -54 air", true, 0));
+		// blocks that are not full cubes: every one needs a shadow of its own shape
+		// the sea through clear, lime and blue glass, up to the horizon: the water must look the same as beside the glass
+		String[] sea = {"time set 2500", "fill 5 93 -46 8 98 -46 glass", "fill 9 93 -46 12 98 -46 lime_stained_glass",
+			"fill 13 93 -46 16 98 -46 blue_stained_glass", "tp @p 11.5 93 -41.5 180 14"};
+		SHOTS.add(new Shot("rtcraft-y-sea-glass", "effect clear @p", true, 0));
+		for (String c : sea) SHOTS.add(new Shot("rtcraft-y-sea-glass", c, true, 0));
+		SHOTS.add(new Shot("rtcraft-y-sea-open", "fill 5 93 -46 16 98 -46 air", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-sea-night", "time set 18000", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-sea-night-nv", "effect give @p night_vision 30 0 true", true, 0));
+		// an island right on the edge of the traced area: the sea behind it keeps its colour
+		SHOTS.add(new Shot("rtcraft-y-sea-island-nv", "fill -30 60 -182 40 66 -160 sand", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-sea-island-day", "time set 2500", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-sea-day-nv", "fill -30 60 -182 40 66 -160 water", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-sea-day", "effect clear @p", true, 0));
+		// waves must go on under platforms: one on the water, one 3 blocks above it, one high up
+		String[] pier = {"effect clear @p", "time set 2500", "fill 0 63 -112 8 63 -100 oak_planks", "fill 12 66 -112 20 66 -100 stone",
+			"fill 24 100 -112 32 100 -100 stone", "tp @p 14 66.5 -90 180 12"};
+		for (String c : pier) SHOTS.add(new Shot("rtcraft-y-pier", c, true, 0));
+		SHOTS.add(new Shot("rtcraft-y-pier-mask", null, true, 4));
+		// mobs in the RT: shadows by day and by lantern light, reflections in glass, water and ice, the player included
+		String[] mobs = {"gamemode creative @p", "effect clear @p", "time set 3500", "fill 60 160 -60 78 168 -44 air", "fill 60 160 -60 78 160 -44 white_concrete",
+			"fill 63 160 -50 68 160 -46 packed_ice", "fill 69 160 -50 70 160 -46 blue_ice", "fill 71 160 -50 76 160 -46 ice",
+			"fill 64 161 -57 74 164 -57 glass", "fill 70 161 -57 74 164 -57 black_stained_glass",
+			"summon cow 66 161 -53 {NoAI:1b,Rotation:[150f,0f]}", "summon zombie 69 161 -54 {NoAI:1b,Rotation:[20f,0f],equipment:{head:{id:\"golden_helmet\",count:1},mainhand:{id:\"iron_sword\",count:1}}}",
+			"summon sheep 72 161 -52 {NoAI:1b,Rotation:[60f,0f]}", "item replace entity @p weapon.mainhand with diamond_sword",
+			"tp @p 69.5 161 -48.5 180 12"};
+		for (String c : mobs) SHOTS.add(new Shot("rtcraft-y-mobs", c, true, 0));
+		SHOTS.add(new Shot("rtcraft-y-mobs-ice", "tp @p 69.5 161 -44.5 180 35", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-mobs-mask", null, true, 1));
+		SHOTS.add(new Shot("rtcraft-y-mobs-mirror", "tp @p 71.5 161 -55.2 180 0", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-mobs-night", "time set 18000", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-mobs-night", "setblock 70 161 -51 lantern", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-mobs-night", "tp @p 69.5 163 -45.5 180 25", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-mobs-nv", "effect give @p night_vision 30 0 true", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-mobs-nv-near", "tp @p 66.5 161 -56.2 180 10", true, 0));
+		SHOTS.add(new Shot("rtcraft-y-mobs-nv-near2", "tp @p 71.5 161 -56.2 160 30", true, 0));
+		for (String c : new String[] {"gamemode spectator @p", "effect clear @p", "kill @e[type=!player,distance=..40]", "fill 60 160 -60 78 168 -44 air",
+			"item replace entity @p weapon.mainhand with air"}) SHOTS.add(new Shot("rtcraft-y-mobs-clean", c, true, 0));
+		String[] parts = {"time set 2500", "fill 60 140 -60 78 140 -44 white_concrete", "setblock 62 141 -56 stone_slab",
+			"setblock 64 141 -56 oak_stairs", "fill 66 141 -56 68 141 -56 oak_fence", "setblock 70 141 -56 chest",
+			"fill 72 141 -56 74 142 -56 iron_bars", "setblock 62 141 -51 oak_door[half=lower]", "setblock 62 142 -51 oak_door[half=upper]",
+			"setblock 64 141 -51 oak_trapdoor[open=true]", "setblock 66 141 -51 lantern", "setblock 68 141 -51 anvil",
+			"setblock 70 141 -51 snow[layers=3]", "fill 72 141 -51 74 141 -51 cobblestone_wall", "tp @p 68.5 145 -44.5 180 32"};
+		for (String c : parts) SHOTS.add(new Shot("rtcraft-w-parts", c, true, 0));
+		SHOTS.add(new Shot("rtcraft-w-parts-mask", null, true, 1));
+		SHOTS.add(new Shot("rtcraft-w-parts-vanilla", null, false, 0));
+		// blocks from another mod (src/testmod): table and lattice shadows, teal light patch, violet lamp at night
+		String[] mod = {"fill 60 141 -60 78 146 -44 air", "setblock 64 141 -55 rtcraft_testmod:table", "fill 67 141 -55 67 142 -55 rtcraft_testmod:lattice",
+			"fill 70 141 -55 72 143 -55 rtcraft_testmod:teal_glass", "setblock 75 141 -55 rtcraft_testmod:violet_lamp"};
+		for (String c : mod) SHOTS.add(new Shot("rtcraft-x-mod-day", c, true, 0));
+		SHOTS.add(new Shot("rtcraft-x-mod-night", "time set 18000", true, 0));
 		// LabPBR resource pack (run/resourcepacks/PrettyRealisticPBR.zip, if present)
 		SHOTS.add(new Shot("rtcraft-s-pbr-load", "#dlss:quality", true, 0));
 		SHOTS.add(new Shot("rtcraft-s-pbr-load", "#pack:file/PrettyRealisticPBR.zip:true", true, 0));
@@ -124,7 +190,8 @@ final class DevCapture {
 		SHOTS.add(new Shot("rtcraft-s-pbr-off", "#pack:file/PrettyRealisticPBR.zip:false", true, 0));
 		// remove the test builds again, so they do not hang over the test world (and shade it) when it is played
 		String[] clean = {"fill 19 111 -71 45 134 -45 air", "fill 60 120 -40 76 128 -22 air", "fill 0 120 -60 12 126 -48 air",
-			"fill 0 140 -84 16 146 -66 air", "fill 100 120 -62 112 127 -48 air"};
+			"fill 0 140 -84 16 146 -66 air", "fill 100 120 -62 112 127 -48 air",
+			"fill 60 140 -60 78 146 -44 air"};
 		for (String c : clean) SHOTS.add(new Shot("rtcraft-z-clean", c, true, 0));
 		SHOTS.add(new Shot("rtcraft-g-settings", "#video", true, 0));
 		SHOTS.add(new Shot("rtcraft-z-end", null, true, 0)); // lets the settings screenshot finish writing

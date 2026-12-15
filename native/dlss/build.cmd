@@ -14,9 +14,9 @@ popd
 if not defined VS (echo Visual Studio with C++ tools not found & exit /b 1)
 call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 if not exist "%OUT%" mkdir "%OUT%"
-cl /nologo /std:c++17 /O2 /EHsc /MT /LD /DNOMINMAX /DVK_NO_PROTOTYPES ^
+cl /nologo /std:c++17 /O2 /EHsc /MT /LD /Brepro /DNOMINMAX /DVK_NO_PROTOTYPES ^
 	/I"%VKH%\include" /I"%DLSS%\include" "%~dp0rtcraft_dlss.cpp" ^
 	/Fo"%OUT%\\" /Fe"%OUT%\rtcraft_dlss.dll" ^
-	/link "%DLSS%\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib" advapi32.lib user32.lib shell32.lib ole32.lib || exit /b 1
+	/link "%DLSS%\lib\Windows_x86_64\x64\nvsdk_ngx_s.lib" advapi32.lib user32.lib shell32.lib ole32.lib /Brepro || exit /b 1
 copy /y "%DLSS%\lib\Windows_x86_64\rel\nvngx_dlss.dll" "%OUT%\" >nul || exit /b 1
 echo Built %OUT%\rtcraft_dlss.dll

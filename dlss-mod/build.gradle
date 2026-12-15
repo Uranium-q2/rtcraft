@@ -49,5 +49,5 @@ java {
 }
 
 jar {
-	from("../COPYING", "../COPYING.LESSER")
+	from("../COPYING", "../COPYING.LESSER", "../NOTICE.md")
 }

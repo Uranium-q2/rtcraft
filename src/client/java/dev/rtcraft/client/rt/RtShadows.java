@@ -73,6 +73,67 @@ public final class RtShadows implements AutoCloseable {
 		layout(set = 0, binding = 12, rgba8) uniform readonly image2DArray pbrS; // R smoothness, G F0/metal, B porosity, A emission
 		layout(set = 0, binding = 13, rgba8) uniform image2D glassImg; // rgb: colour of the sunlight after stained glass
 
+		// binding 1 and 2 above are the surface to light at each pixel, as chosen by the surface pass: the nearest thing
+		// on screen, or what lies behind it where that is glass, ice, a particle... These are the game's own images:
+		layout(set = 0, binding = 14) uniform sampler2D frontDepthTex;  // the finished level
+		layout(set = 0, binding = 15) uniform sampler2D frontColorTex;
+		layout(set = 0, binding = 16) uniform sampler2D opaqueDepthTex; // before translucent blocks were drawn
+		layout(set = 0, binding = 17) uniform sampler2D opaqueColorTex;
+		layout(set = 0, binding = 18, r32f) uniform image2D surfDepthImg;
+		layout(set = 0, binding = 19, rgba8) uniform image2D surfColorImg;
+		layout(set = 0, binding = 20, r32f) uniform image2D motionDepthImg; // depth of what dominates the pixel, for DLSS
+
+		layout(set = 0, binding = 21) uniform accelerationStructureEXT entTlas; // mobs, players, items (EntityAccel)
+		layout(set = 0, binding = 22, std430) readonly buffer EntQuads { uint e[]; } eq;
+		layout(set = 0, binding = 23, rgba8) uniform readonly image2D entTex;
+
+		vec2 entCorner(uint w) { return vec2(float(w & 0xFFFFu), float(w >> 16)) / 16.0; }
+
+		// texel of the entity quad at a hit: prim is the triangle, bc its barycentrics
+		vec4 entTexel(int prim, vec2 bc) {
+			int b = (prim >> 1) * 8;
+			vec2 c0 = entCorner(eq.e[b]), c2 = entCorner(eq.e[b + 2]);
+			vec2 t = (prim & 1) == 0 ? c0 + (entCorner(eq.e[b + 1]) - c0) * bc.x + (c2 - c0) * bc.y
+				: c0 + (c2 - c0) * bc.x + (entCorner(eq.e[b + 3]) - c0) * bc.y;
+			return imageLoad(entTex, clamp(ivec2(t), ivec2(0), ivec2(2047)));
+		}
+
+		vec3 entNormal(int prim) {
+			uint n = eq.e[(prim >> 1) * 8 + 6];
+			return normalize(vec3(float(n & 255u), float((n >> 8) & 255u), float((n >> 16) & 255u)) / 127.5 - 1.0);
+		}
+
+		// Is the way blocked by an entity? self: count the local player too
+		bool entBlocked(vec3 o, vec3 d, float tmin, float tmax, bool self) {
+			if (tmax <= tmin) return false;
+			rayQueryEXT q;
+			rayQueryInitializeEXT(q, entTlas, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, o, tmin, d, tmax);
+			while (rayQueryProceedEXT(q)) {
+				if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+				int prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
+				if (!self && eq.e[(prim >> 1) * 8 + 7] != 0u) continue;
+				if (entTexel(prim, rayQueryGetIntersectionBarycentricsEXT(q, false)).a > 0.1) rayQueryConfirmIntersectionEXT(q);
+			}
+			return rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+		}
+
+		// Nearest entity hit: its distance (or -1), triangle and texture colour
+		float entHit(vec3 o, vec3 d, float tmin, float tmax, out int prim, out vec4 tex) {
+			prim = 0;
+			tex = vec4(0.0);
+			rayQueryEXT q;
+			rayQueryInitializeEXT(q, entTlas, gl_RayFlagsNoneEXT, 0xFF, o, tmin, d, tmax);
+			while (rayQueryProceedEXT(q)) {
+				if (rayQueryGetIntersectionTypeEXT(q, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+				if (entTexel(rayQueryGetIntersectionPrimitiveIndexEXT(q, false), rayQueryGetIntersectionBarycentricsEXT(q, false)).a > 0.1)
+					rayQueryConfirmIntersectionEXT(q);
+			}
+			if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) return -1.0;
+			prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, true);
+			tex = entTexel(prim, rayQueryGetIntersectionBarycentricsEXT(q, true));
+			return rayQueryGetIntersectionTEXT(q, true);
+		}
+
 		// sunlight through stained glass: every glass face the ray crosses filters it by that glass's colour
 		vec3 glassTint(vec3 o, vec3 d, float tmax) {
 			vec3 T = vec3(1.0);
@@ -98,7 +159,7 @@ public final class RtShadows implements AutoCloseable {
 			vec4 cam;         // xyz: camera position relative to the TLAS origin, w: water on
 			vec4 light;       // xyz: direction towards the light, w: tan of the light's angular radius
 			vec4 params;      // x: strength (daylight, rain), y: traced radius in blocks, z: debug mode, w: tint
-			ivec4 info;       // x, y: size, z: rays per pixel, w: heightmap valid
+			ivec4 info;       // x, y: size, z: rays per pixel, w: 0 = no heightmap, else 1 + (noise frame << 8)
 			vec4 sky;         // rgb: sky colour, w: time in seconds
 			vec4 extra;       // x: AO strength, y: bloom strength, z: AO rays, w: colour grading on
 			vec4 extra2;      // x: 1 when the light is the sun (0 for the moon), y: custom sky on, z: light grid valid, w: block light shadow strength
@@ -129,7 +190,12 @@ public final class RtShadows implements AutoCloseable {
 			f = f * f * (3.0 - 2.0 * f);
 			return mix(mix(hash2(i), hash2(i + vec2(1, 0)), f.x), mix(hash2(i + vec2(0, 1)), hash2(i + vec2(1, 1)), f.x), f.y);
 		}
-		float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+		// With DLSS the pattern moves every frame, so its history averages the grain out; a pattern fixed to the
+		// low-resolution pixels would be rebuilt as dots. Without DLSS it stands still (nothing would average it).
+		float ign(vec2 p) {
+			p += 5.588238 * float(pc.info.w >> 8);
+			return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+		}
 
 		// sunlight colour: golden near the horizon, near white at noon
 		vec3 sunColor() {
@@ -142,6 +208,24 @@ public final class RtShadows implements AutoCloseable {
 			vec4 w = pc.invViewProj * vec4(ndc, d, 1.0);
 			return w.xyz / w.w;
 		}
+
+		// camera-relative position of pixel p at depth d
+		vec3 posAt(ivec2 p, float d) {
+			vec4 w = pc.invViewProj * vec4((vec2(p) + 0.5) / vec2(pc.info.xy) * 2.0 - 1.0, d, 1.0);
+			return w.xyz / w.w;
+		}
+
+		// at least how opaque a layer must be to turn the colour b into f
+		float layerAlpha(vec3 b, vec3 f) {
+			vec3 up = (f - b) / max(1.0 - b, 0.06), dn = (b - f) / max(b, 0.06);
+			return clamp(max(max(max(up.r, up.g), up.b), max(max(dn.r, dn.g), dn.b)), 0.0, 1.0);
+		}
+
+		// the water layer the game blends over what is below: the clear_water pack draws a flat 0.85 grey at
+		// alpha 0.35, tinted by the biome water colour (default #3F76E4)
+		const float WATER_A = 0.35;
+		const vec3 WATER_C = 0.85 * vec3(0.247, 0.463, 0.894);
+		const vec3 NV_SEA = vec3(0.07, 0.19, 0.29); // the sea after dark with night vision
 
 		vec2 octEncode(vec3 n) {
 			n /= abs(n.x) + abs(n.y) + abs(n.z);
@@ -174,6 +258,53 @@ public final class RtShadows implements AutoCloseable {
 				n += i == 0 ? 2.0 : 1.0;
 			}
 			return n > 0.0 ? smoothstep(0.35, 0.9, covered / n) : 0.0;
+		}
+
+		// Is P (camera-relative, rel: relative to the TLAS origin) water seen from above? If it lies in a water column
+		// (heightmap water plane, still water tops sit at y + 8/9) below the surface, intersect the view ray with
+		// the surface plane to get the real water point Pw (camera-relative).
+		bool findWater(vec3 P, vec3 rel, out vec3 Pw) {
+			Pw = P;
+			if (pc.info.w == 0) return false;
+			int R = int(pc.params.y);
+			int N = R * 2 + 16;
+			ivec2 hc = ivec2(floor(rel.xz)) + R;
+			if (any(lessThan(hc, ivec2(0))) || any(greaterThanEqual(hc, ivec2(N)))) return false;
+			int top = hm.top[N * N + hc.y * N + hc.x];
+			if (top < -100000000) return false;
+			int lower = hm.top[2 * N * N + hc.y * N + hc.x]; // a second water surface below (the sea under a tank)
+			if (lower > -100000000 && rel.y <= float(lower) + 1.049) top = lower;
+			float surf = float(top) + 0.889;
+			if (rel.y > surf + 0.16 || pc.cam.y <= surf + 0.02) return false; // above the water, or camera underwater
+			vec3 V = normalize(P);
+			if (V.y > -1e-4) return false;
+			Pw = V * ((surf - pc.cam.y) / V.y);
+			return true;
+		}
+
+		// Is the column at rel (relative to the TLAS origin) in the traced area, with its chunk loaded?
+		bool mapped(vec3 rel) {
+			int R = int(pc.params.y);
+			int N = R * 2 + 16;
+			ivec2 hc = ivec2(floor(rel.xz)) + R;
+			if (pc.info.w == 0 || any(lessThan(hc, ivec2(0))) || any(greaterThanEqual(hc, ivec2(N)))) return false;
+			return hm.top[hc.y * N + hc.x] > -100000000;
+		}
+
+		// The sea past the traced area, for the view through glass: continues the water level found at the area's edge.
+		bool farWater(vec3 P, out vec3 Pw) { // P may also be just a far point along the view ray
+			Pw = P;
+			if (pc.info.w == 0) return false;
+			int R = int(pc.params.y);
+			int N = R * 2 + 16;
+			vec2 rel = P.xz + pc.cam.xz, c = vec2(8.0);
+			vec2 o = rel - c;
+			ivec2 hc = clamp(ivec2(floor(c + o * (float(R) + 7.0) / max(max(abs(o.x), abs(o.y)), 1e-3))) + R, ivec2(0), ivec2(N - 1));
+			int top = hm.top[N * N + hc.y * N + hc.x];
+			float surf = float(top) + 0.889;
+			if (top < -100000000 || P.y + pc.cam.y > surf || pc.cam.y <= surf + 0.02 || P.y > -1e-3) return false;
+			Pw = P * ((surf - pc.cam.y) / P.y);
+			return true;
 		}
 
 		//@@RTCRAFT_PACK@@
@@ -249,6 +380,56 @@ public final class RtShadows implements AutoCloseable {
 		#endif
 		""";
 
+	/**
+	 * Picks the surface every later pass lights. Glass, ice and the water surface seen from below write depth, so they
+	 * used to be lit like a wall: the pane's own shadow, occlusion and ray noise lay over the whole view through it. Here
+	 * such pixels get the depth and colour of what is behind, and the resolve pass puts the layer back on top
+	 * afterwards. Water seen from above stays the surface itself (it has its own shading).
+	 */
+	private static final String SURFACE = COMMON + """
+		void main() {
+			ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+			if (p.x >= pc.info.x || p.y >= pc.info.y) return;
+			float df = texelFetch(frontDepthTex, p, 0).r, db = texelFetch(opaqueDepthTex, p, 0).r;
+			vec4 cf = texelFetch(frontColorTex, p, 0);
+			float d = df, md = df;
+			vec4 c = cf;
+			if (df > db * 1.0005 + 1e-9) { // reversed Z: something translucent is in front
+				vec3 Pf = posAt(p, df), Pw;
+				// past the traced area nothing tells glass from the sea: keep the front, so the far sea fades into the haze
+				if (mapped(Pf + pc.cam.xyz) && !findWater(Pf, Pf + pc.cam.xyz, Pw)) {
+					vec4 cb = texelFetch(opaqueColorTex, p, 0);
+					d = db;
+					c = vec4(cb.rgb, cf.a);
+					if (layerAlpha(cb.rgb, cf.rgb) < 0.6) md = db;
+					// water further back, behind the glass: that is the surface then, with the game's water layer on it
+					if (db > 0.0) {
+						vec3 Pb = posAt(p, db);
+						bool w = mapped(Pb + pc.cam.xyz) ? findWater(Pb, Pb + pc.cam.xyz, Pw) : farWater(Pb, Pw);
+						if (w && length(Pw) > length(Pf) + 0.02 && length(Pw) < length(Pb)) {
+							vec4 clip = inverse(pc.invViewProj) * vec4(Pw, 1.0);
+							d = clip.z / clip.w;
+							c.rgb = mix(c.rgb, WATER_C, WATER_A);
+						}
+					} else {
+						// no sea floor drawn that far out: the water surface is still there
+						vec3 Pb = normalize(posAt(p, 1e-5)) * 4096.0;
+						if (farWater(Pb, Pw) && length(Pw.xz) < pc.world.z && !mapped(Pw + pc.cam.xyz)) {
+							vec4 clip = inverse(pc.invViewProj) * vec4(Pw, 1.0);
+							d = clip.z / clip.w;
+							c.rgb = mix(c.rgb, WATER_C, WATER_A);
+						}
+					}
+				}
+			} else if (df <= 0.0) {
+				c = vec4(texelFetch(opaqueColorTex, p, 0).rgb, cf.a); // sky; rain in front of it goes back on top later
+			}
+			imageStore(surfDepthImg, p, vec4(d));
+			imageStore(surfColorImg, p, c);
+			imageStore(motionDepthImg, p, vec4(md));
+		}
+		""";
+
 	private static final String TRACE = COMMON + """
 
 		vec3 pickDelta(vec3 a, vec3 b, bool aOk, bool bOk) {
@@ -280,6 +461,21 @@ public final class RtShadows implements AutoCloseable {
 			bool blockFace = m > 0.92;
 			if (blockFace) n = an.x == m ? vec3(sign(n.x), 0, 0) : an.y == m ? vec3(0, sign(n.y), 0) : vec3(0, 0, sign(n.z));
 
+			// a mob or player under this pixel: take the real normal of its model
+			{
+				vec3 eye = posAt(p, 1.0);
+				float dp = length(P - eye);
+				int prim;
+				vec4 tx;
+				float tol = 0.1 + dp * 0.004;
+				float t = dp < 64.0 ? entHit(eye + pc.cam.xyz, (P - eye) / max(dp, 1e-4), max(dp - tol, 0.0), dp + tol, prim, tx) : -1.0;
+				if (t > 0.0) {
+					n = entNormal(prim);
+					if (dot(n, P) > 0.0) n = -n;
+					blockFace = true;
+				}
+			}
+
 			vec3 rel = P + pc.cam.xyz;
 			float R = pc.params.y;
 			vec2 h = abs(rel.xz - 8.0);
@@ -310,7 +506,7 @@ public final class RtShadows implements AutoCloseable {
 					rayQueryEXT q;
 					rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01, o, 0.0, dir, 320.0);
 					while (rayQueryProceedEXT(q)) {}
-					if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) hits += 1.0;
+					if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT || entBlocked(o, dir, 0.03, 64.0, true)) hits += 1.0;
 				}
 				shadow = hits / float(rays);
 			}
@@ -336,6 +532,11 @@ public final class RtShadows implements AutoCloseable {
 					while (rayQueryProceedEXT(q)) {}
 					if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
 						occ += 1.0 - rayQueryGetIntersectionTEXT(q, true) / REACH;
+					} else {
+						int ep;
+						vec4 et;
+						float te = entHit(o, dir, 0.02, REACH, ep, et);
+						if (te > 0.0) occ += 1.0 - te / REACH;
 					}
 				}
 				ao = 1.0 - occ / float(aoRays) * fade;
@@ -362,10 +563,19 @@ public final class RtShadows implements AutoCloseable {
 					if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) continue;
 					float th = rayQueryGetIntersectionTEXT(q, true);
 					vec3 H = o + dir * th;
-					// blocks are axis aligned and the TLAS origin is block aligned: the face is the axis closest to a grid plane
+					// the face direction comes with the geometry; slanted faces: the axis closest to a grid plane
 					vec3 fr = abs(H - round(H));
 					vec3 nh = fr.x < fr.y && fr.x < fr.z ? vec3(-sign(dir.x), 0, 0)
 						: fr.y < fr.z ? vec3(0, -sign(dir.y), 0) : vec3(0, 0, -sign(dir.z));
+					uvec2 ma = mt.addr[rayQueryGetIntersectionInstanceCustomIndexEXT(q, true)];
+					if (ma != uvec2(0u)) {
+						uint fd = (FaceMats(ma).m[rayQueryGetIntersectionPrimitiveIndexEXT(q, true) >> 1] >> 16) & 7u;
+						if (fd > 0u) {
+							int ax = int(fd - 1u) >> 1;
+							nh = vec3(0.0);
+							nh[ax] = -sign(dir[ax]);
+						}
+					}
 					float ndl = dot(nh, pc.light.xyz);
 					if (ndl <= 0.0) continue;
 					rayQueryEXT sq;
@@ -410,7 +620,7 @@ public final class RtShadows implements AutoCloseable {
 					rayQueryEXT q;
 					rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01, so, 0.0, dir, 320.0);
 					while (rayQueryProceedEXT(q)) {}
-					if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) lit += 0.5;
+					if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT && !entBlocked(so, dir, 0.03, 64.0, true)) lit += 0.5;
 				}
 				inSun = lit * (1.0 - sky) * kOpen;
 			}
@@ -474,7 +684,8 @@ public final class RtShadows implements AutoCloseable {
 				float exitT = 0.5 / max(ald.x, max(ald.y, ald.z));
 				rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01, S + n * 0.03, 0.0, ld, max(dist - exitT - 0.05, 0.0));
 				while (rayQueryProceedEXT(q)) {}
-				if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) v = 0.0;
+				if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT
+					|| entBlocked(S + n * 0.02, ld, 0.03, dist - exitT, true)) v = 0.0;
 				tW += w;
 				tLit += w * v;
 				dirAcc += ld * (w * v);
@@ -727,26 +938,6 @@ public final class RtShadows implements AutoCloseable {
 			return normalize(vec3(-g.x, 1.0, -g.y));
 		}
 
-		// Water does not write depth, so the depth buffer shows the bottom. If that point lies in a water column
-		// (heightmap water plane, still water tops sit at y + 8/9) below the surface, intersect the view ray with
-		// the surface plane to get the real water point Pw (camera-relative).
-		bool findWater(vec3 P, vec3 rel, out vec3 Pw) {
-			Pw = P;
-			if (pc.info.w == 0) return false;
-			int R = int(pc.params.y);
-			int N = R * 2 + 16;
-			ivec2 hc = ivec2(floor(rel.xz)) + R;
-			if (any(lessThan(hc, ivec2(0))) || any(greaterThanEqual(hc, ivec2(N)))) return false;
-			int top = hm.top[N * N + hc.y * N + hc.x];
-			if (top < -100000000) return false;
-			float surf = float(top) + 0.889;
-			if (rel.y > surf + 0.16 || pc.cam.y <= surf + 0.02) return false; // above the water, or camera underwater
-			vec3 V = normalize(P);
-			if (V.y > -1e-4) return false;
-			Pw = V * ((surf - pc.cam.y) / V.y);
-			return true;
-		}
-
 		vec3 skyReflection(vec3 d) {
 			if (pc.extra2.y > 0.5) {
 				vec4 cl = cloudLayer(d);
@@ -816,6 +1007,117 @@ public final class RtShadows implements AutoCloseable {
 			return res;
 		}
 
+		// The game drew translucent layers over the colour b and got f; b is now lit as c. Blending is linear, so the
+		// layer's own colour stays as it was and only the share of b that shines through changes.
+		vec3 addLayer(vec3 c, vec3 b, ivec2 p) {
+			vec3 f = texelFetch(frontColorTex, p, 0).rgb;
+			return max(f + (c - b) * (1.0 - layerAlpha(b, f)), 0.0);
+		}
+
+		// An entity in the way of a mirrored ray (from P, rel: the same relative to the TLAS origin) that flew t blocks
+		// replaces what it saw: the shaded screen colour where the spot is visible, else its texture under the light there.
+		void entReflect(vec3 P, vec3 rel, vec3 Rd, float t, inout vec3 refl) {
+			int prim;
+			vec4 tex;
+			float te = entHit(rel, Rd, 0.0, min(t, 64.0), prim, tex);
+			if (te < 0.0) return;
+			vec3 hp = P + Rd * te;
+			vec4 clip = inverse(pc.invViewProj) * vec4(hp, 1.0);
+			if (clip.w > 0.0) {
+				vec3 ndc = clip.xyz / clip.w;
+				if (all(lessThan(abs(ndc.xy), vec2(1.0)))) {
+					ivec2 sp = ivec2((ndc.xy * 0.5 + 0.5) * vec2(pc.info.xy));
+					float sd = texelFetch(depthTex, sp, 0).r;
+					if (abs(sd - ndc.z) <= 0.01 * max(ndc.z, 1e-5)) { refl = texelFetch(colorTex, sp, 0).rgb; return; }
+				}
+			}
+			int b = (prim >> 1) * 8;
+			uint tint = eq.e[b + 4], li = eq.e[b + 5];
+			vec3 c = tex.rgb * vec3(float((tint >> 16) & 255u), float((tint >> 8) & 255u), float(tint & 255u)) / 255.0;
+			vec3 n = entNormal(prim);
+			if (dot(n, Rd) > 0.0) n = -n;
+			float block = float(li & 15u) / 15.0, sky = float((li >> 8) & 15u) / 15.0;
+			float l = max(max(block * block, sky * sky * mix(0.16, 0.85, dayLevel())), max(0.04, 0.7 * pc.uw.z));
+			vec3 lit = vec3(l * (0.72 + 0.28 * n.y));
+			float nl = dot(n, pc.light.xyz);
+			if (nl > 0.0 && sky > 0.5 && pc.params.x > 0.01) {
+				vec3 o = hp + pc.cam.xyz + n * 0.02;
+				rayQueryEXT q;
+				rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01, o, 0.0, pc.light.xyz, 160.0);
+				while (rayQueryProceedEXT(q)) {}
+				if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT && !entBlocked(o, pc.light.xyz, 0.03, 32.0, true))
+					lit += sunColor() * nl * 0.45 * pc.params.x;
+			}
+			refl = c * lit;
+		}
+
+		// Reflections on glass blocks and panes (clear, stained, modded): the pane's outer face mirrors the traced world or
+		// the sky, faintly from straight on and clearly at low angles. front: distance to the nearest drawn surface.
+		vec3 glassReflect(vec3 c, ivec2 p, float front) {
+			vec3 V = viewDir(p);
+			vec3 eye = posAt(p, 1.0); // with view bobbing the eye is not exactly at the camera position
+			rayQueryEXT g;
+			rayQueryInitializeEXT(g, tlas, gl_RayFlagsOpaqueEXT, 0x02, pc.cam.xyz + eye, 0.0, V, min(front + 0.05, 96.0));
+			while (rayQueryProceedEXT(g)) {}
+			if (rayQueryGetIntersectionTypeEXT(g, true) == gl_RayQueryCommittedIntersectionNoneEXT) return c;
+			uvec2 a = mt.addr[rayQueryGetIntersectionInstanceCustomIndexEXT(g, true)];
+			if (a == uvec2(0u)) return c;
+			uint word = FaceMats(a).m[rayQueryGetIntersectionPrimitiveIndexEXT(g, true) >> 1];
+			uint fd = (word >> 25) & 7u;
+			bool ice = (word & (1u << 28)) != 0u;
+			if (fd == 0u) return c;
+			float tg = rayQueryGetIntersectionTEXT(g, true);
+			int ax = int(fd - 1u) >> 1;
+			vec3 N = vec3(0.0);
+			N[ax] = V[ax] > 0.0 ? -1.0 : 1.0;
+			float cosT = abs(V[ax]);
+			vec3 P = eye + V * tg;
+			vec3 Rd = reflect(V, N);
+			float F = 0.07 + 0.75 * pow(1.0 - cosT, 4.0);
+			if (ice) {
+				// frozen water: nearly as much of a mirror, slightly uneven, and pale instead of blue
+				F = 0.20 + 0.70 * pow(1.0 - cosT, 3.0);
+				vec3 w = P + vec3(pc.world.x, pc.sunDir.w, pc.world.y);
+				vec2 s = ax == 1 ? w.xz : ax == 0 ? w.zy : w.xy;
+				vec3 r = (vec3(vnoise(s * 1.3), vnoise(s * 1.3 + 17.0), vnoise(s * 1.3 + 41.0)) - 0.5) * 0.05;
+				r[ax] = 0.0;
+				Rd = normalize(Rd + r);
+				if (dot(Rd, N) < 0.01) Rd = normalize(Rd + N * (0.01 - dot(Rd, N)));
+				c = mix(c, vec3(dot(c, LUMA)) * vec3(0.95, 1.0, 1.04), 0.85);
+			}
+			F *= 1.0 - smoothstep(64.0, 96.0, tg);
+			float nvDark = pc.uw.z * (1.0 - dayLevel());
+			vec3 rel = P + pc.cam.xyz + N * 0.02;
+			vec3 refl;
+			float tw = 96.0;
+			rayQueryEXT q;
+			rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0x01, rel, 0.0, Rd, 96.0);
+			while (rayQueryProceedEXT(q)) {}
+			if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) {
+				// the mirrored sun is a glint, not a second sun
+				refl = min(skyReflection(normalize(vec3(Rd.x, max(Rd.y, 0.02), Rd.z))), vec3(1.2));
+				refl = mix(refl, NV_SEA * 1.2, 0.8 * nvDark);
+			} else {
+				tw = rayQueryGetIntersectionTEXT(q, true);
+				vec3 hp = P + Rd * tw;
+				// off screen: a dim guess, almost black inside rooms and caves
+				refl = mix(vec3(0.10, 0.12, 0.09), pc.sky.rgb * 0.35, 0.5) * mix(0.15, 1.0, max(dayLevel(), pc.uw.z))
+					* (1.0 - 0.9 * enclosure(hp + pc.cam.xyz - Rd * 0.5) * (1.0 - pc.uw.z));
+				vec4 clip = inverse(pc.invViewProj) * vec4(hp, 1.0);
+				if (clip.w > 0.0) {
+					vec3 ndc = clip.xyz / clip.w;
+					if (all(lessThan(abs(ndc.xy), vec2(1.0)))) {
+						ivec2 sp = ivec2((ndc.xy * 0.5 + 0.5) * vec2(pc.info.xy));
+						float sd = texelFetch(depthTex, sp, 0).r;
+						if (abs(sd - ndc.z) <= 0.06 * max(ndc.z, 1e-5)) refl = texelFetch(colorTex, sp, 0).rgb;
+					}
+				}
+			}
+			if (ice) refl = mix(refl, vec3(dot(refl, LUMA)) * vec3(0.95, 1.0, 1.05), 0.6); // the sky in it is pale too
+			entReflect(P, rel, Rd, tw, refl);
+			return mix(c, refl, F);
+		}
+
 		// P: water surface point, Pb: the bottom seen through it (both camera-relative)
 		vec3 waterShade(ivec2 p, vec3 shadedBottom, vec3 P, vec3 rel, vec3 Pb, float shadow, float k) {
 			vec3 V = normalize(P);
@@ -828,6 +1130,8 @@ public final class RtShadows implements AutoCloseable {
 			// glassy water reflects a little even when looked at from above
 			// stylised Fresnel: a clear mirror at low angles, still reflective looking down
 			float F = 0.28 + 0.72 * pow(1.0 - cosT, 3.0);
+			// night vision after dark: the water is lit as in daylight, and the black sky must not mirror over it
+			float nvDark = pc.uw.z * (1.0 - dayLevel());
 
 			// Refraction: gather the bottom from a small disc around the wave-shifted point (the clear_water pack
 			// has no texture pattern, so this only softens the bottom a little). Only samples that are also under
@@ -855,10 +1159,7 @@ public final class RtShadows implements AutoCloseable {
 			}
 			vec3 seen = accW > 0.0 ? acc / accW : raw;
 			if (accW > 0.0) depthV = accD / accW;
-			// remove the water layer the game blended on top: the clear_water pack draws a flat 0.85 grey at
-			// alpha 0.35, tinted by the biome water colour (default #3F76E4)
-			const float WATER_A = 0.35;
-			const vec3 WATER_C = 0.85 * vec3(0.247, 0.463, 0.894);
+			// remove the water layer the game blended on top
 			seen = clamp((seen - WATER_A * WATER_C) / (1.0 - WATER_A), 0.0, 1.0);
 			vec3 bottom = seen * shadeMul * vec3(0.84, 0.95, 0.93); // a faint green-teal filter, even in shallow water
 			// caustics only on a shallow, sunlit bottom: gone by about 2.5 blocks of water, so deeper water does
@@ -872,19 +1173,22 @@ public final class RtShadows implements AutoCloseable {
 			}
 			// absorption: clear near the shore, deep water fades to a dark green-teal (not a saturated blue)
 			float day = clamp(dot(pc.sky.rgb, vec3(0.3, 0.5, 0.2)) * 1.3, 0.06, 1.0);
+			day = max(day, 0.85 * nvDark);
 			// in-scattering: sunlit water is a milky green-teal of its own, not just a filter over the bottom
-			float sunlit = (1.0 - 0.6 * shadow * k) * pc.params.x;
+			float sunlit = max((1.0 - 0.6 * shadow * k) * pc.params.x, 0.8 * nvDark);
 			vec3 deep = RT_WATER_DEEP * day + RT_WATER_SUNLIT * sunlit;
 			// strong, Minecraft-scaled absorption: 1 block is clearly tinted, 3+ blocks fade to the water's own colour
 			vec3 trans = exp(-RT_WATER_ABSORPTION * (depthV + 0.9));
 			vec3 base = clamp(bottom, 0.0, 1.0) * trans + deep * (1.0 - trans);
 
 			vec3 refl = skyReflection(Rd);
+			float tWater = 160.0;
 			rayQueryEXT q;
 			rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT, 0x01, rel + vec3(0.0, 0.03, 0.0), 0.0, Rd, 160.0);
 			while (rayQueryProceedEXT(q)) {}
 			if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
 				float t = rayQueryGetIntersectionTEXT(q, true);
+				tWater = t;
 				vec3 hp = P + Rd * t;
 				vec4 clip = inverse(pc.invViewProj) * vec4(hp, 1.0);
 				// off-screen hit: a dim version of the sky it hides (at night a black patch would read as a shadow)
@@ -902,12 +1206,14 @@ public final class RtShadows implements AutoCloseable {
 				}
 				refl = mix(refl, skyReflection(Rd), smoothstep(60.0, 160.0, t)); // distant hits fade into the sky
 			}
+			refl = mix(refl, NV_SEA * 1.2, 0.9 * nvDark);
+			entReflect(P, rel + vec3(0.0, 0.03, 0.0), Rd, tWater, refl);
 			// water in a shadow (tree, cliff) is darker: less light scattered back out of it
 			// (the bottom colour is already shadowed, so only a little more here)
 			base *= mix(1.0, 0.92, shadow * k);
 			// at night the absorption model alone turns all water black; lean on the game's own moonlit water
 			// colour then, which also matches the water beyond the traced radius (no dark edge)
-			base = mix(base, shadedBottom, 0.65 * (1.0 - dayLevel()));
+			base = mix(base, shadedBottom, 0.65 * (1.0 - dayLevel()) * (1.0 - pc.uw.z));
 			vec3 c = mix(base, refl, F);
 			float R = pc.params.y;
 			vec2 h = abs(rel.xz - 8.0);
@@ -924,7 +1230,7 @@ public final class RtShadows implements AutoCloseable {
 			vec2 ld = pc.light.xz + vec2(1e-4);
 			float tilt = dot(N.xz, normalize(ld)) * 1.6 + dot(N.xz, normalize(-V.xz + vec2(1e-4))) * 0.9;
 			c *= 1.0 + clamp(tilt, -0.25, 0.25);
-			return mix(shadedBottom, c, edge);
+			return mix(mix(shadedBottom, NV_SEA, 0.85 * nvDark), c, edge);
 		}
 
 		void main() {
@@ -934,6 +1240,9 @@ public final class RtShadows implements AutoCloseable {
 
 			vec4 col = texelFetch(colorTex, p, 0);
 			float d0 = texelFetch(depthTex, p, 0).r;
+			// a translucent layer (glass, ice, the water surface from below) in front of the surface lit here
+			float dFront = texelFetch(frontDepthTex, p, 0).r;
+			bool layered = dFront > d0 * 1.0005 + 1e-9;
 			int debug = int(pc.params.z);
 			vec4 c = imageLoad(maskImg, p);
 			float k = c.g;
@@ -941,7 +1250,12 @@ public final class RtShadows implements AutoCloseable {
 			bool under = pc.uw.x > 0.5 && debug == 0;
 			if (d0 <= 0.0) {
 				vec4 sc = debug != 0 ? vec4(1.0) : (skyOn && !under) ? vec4(rtSky(customSky(p), viewDir(p)), col.a) : col;
-				if (under) sc.rgb = underwater(sc.rgb, vec3(0.0), true, p);
+				if (debug == 0) {
+					if (under && layered && pc.extra2.y > 0.5) sc.rgb = rtSky(customSky(p), viewDir(p)); // the sky above the water
+					sc.rgb = addLayer(sc.rgb, col.rgb, p);
+				}
+				if (under) sc.rgb = underwater(sc.rgb, layered ? posAt(p, dFront) : vec3(0.0), !layered, p);
+				else if (debug == 0) sc.rgb = glassReflect(sc.rgb, p, layered ? length(posAt(p, dFront)) : 96.0);
 				imageStore(outImg, p, sc);
 				return;
 			}
@@ -959,7 +1273,7 @@ public final class RtShadows implements AutoCloseable {
 					if (pc.info.w != 0 && all(greaterThanEqual(hc, ivec2(0))) && all(lessThan(hc, ivec2(N)))) {
 						terrain = float(hm.top[hc.y * N + hc.x]) > rel.y - 2.0;
 					}
-					if (!terrain) { imageStore(outImg, p, vec4(rtSky(customSky(p), viewDir(p)), col.a)); return; }
+					if (!terrain) { imageStore(outImg, p, vec4(addLayer(rtSky(customSky(p), viewDir(p)), col.rgb, p), col.a)); return; }
 				}
 			}
 			vec3 Pw;
@@ -1098,7 +1412,8 @@ public final class RtShadows implements AutoCloseable {
 							rayQueryEXT q;
 							rayQueryInitializeEXT(q, tlas, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x01, rel + n0 * 0.03, 0.0, ld, dist - 0.8);
 							while (rayQueryProceedEXT(q)) {}
-							if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) w = 0.0;
+							if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT
+								|| entBlocked(rel + n0 * 0.02, ld, 0.03, dist - 0.8, false)) w = 0.0;
 						}
 						hand = w;
 						uint hc = floatBitsToUint(pc.quality.w);
@@ -1130,27 +1445,17 @@ public final class RtShadows implements AutoCloseable {
 				}
 			}
 			if (debug == 0) result = rtSurface(result, P, n0, s, ao, gi);
-			if (water) result = rtWater(waterShade(p, result, Pw, Pw + pc.cam.xyz, P, shadow, k), Pw);
-			else if (pc.cam.w > 0.5 && debug == 0 && !under) {
-				// water seen through stained glass: the glass wrote depth, so look past it for the water surface,
-				// shade that like any water and put the glass colour back over it
-				float gd = length(P);
-				vec3 Vg = P / max(gd, 1e-4);
-				vec3 Tg = glassTint(pc.cam.xyz, Vg, gd + 0.05);
-				if (any(lessThan(Tg, vec3(0.999)))) {
-					rayQueryEXT gq;
-					rayQueryInitializeEXT(gq, tlas, gl_RayFlagsOpaqueEXT, 0x01, rel + Vg * 0.02, 0.0, Vg, 160.0);
-					while (rayQueryProceedEXT(gq)) {}
-					if (rayQueryGetIntersectionTypeEXT(gq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-						vec3 Pb = P + Vg * (0.02 + rayQueryGetIntersectionTEXT(gq, true));
-						vec3 Pw2;
-						if (findWater(Pb, Pb + pc.cam.xyz, Pw2) && length(Pw2) > gd - 0.05) {
-							vec3 wc = rtWater(waterShade(p, result, Pw2, Pw2 + pc.cam.xyz, Pb, shadow, k), Pw2);
-							result = mix(wc * mix(vec3(1.0), Tg, 0.85), result, 0.3);
-						}
-					}
-				}
+			float nvFar = pc.uw.z * (1.0 - dayLevel());
+			if (nvFar > 0.0 && pc.cam.w > 0.5 && !under && !water && !mapped(rel)) {
+				// night vision after dark: the game's far water is bright violet; give it the colour of ours. Told by the
+				// sea level or the water at the area's edge (an island there says nothing about the sea behind it)
+				int N = int(pc.params.y) * 2 + 16;
+				vec3 Pf;
+				if (abs(P.y + pc.cam.y - float(hm.top[3 * N * N]) - 0.889) < 0.06
+						|| (farWater(P - vec3(0.0, 0.3, 0.0), Pf) && abs(Pf.y - P.y) < 0.06))
+					result = mix(result, NV_SEA, 0.85 * nvFar);
 			}
+			if (water) result = rtWater(waterShade(p, result, Pw, Pw + pc.cam.xyz, P, shadow, k), Pw);
 
 			// light scattered towards the camera around the sun: distant terrain glows warm at sunrise and sunset
 			vec3 Pv = water ? Pw : P;
@@ -1159,6 +1464,10 @@ public final class RtShadows implements AutoCloseable {
 			float glow = (1.0 - exp(-dist / 140.0)) * (pow(VdL, 5.0) * 0.45 + 0.02) * pc.params.x * pc.extra.w * pc.extra2.x;
 			result = mix(result, sunColor() * mix(0.9, 1.0, pc.light.y), clamp(glow, 0.0, 0.6));
 			if (under) {
+				if (layered) {
+					result = addLayer(result, col.rgb, p);
+					P = posAt(p, dFront); // the water between the camera and the glass or the surface, not beyond it
+				}
 				imageStore(outImg, p, vec4(underwater(result, P, false, p), col.a));
 				return;
 			}
@@ -1172,6 +1481,8 @@ public final class RtShadows implements AutoCloseable {
 				float fogF = smoothstep(pc.world.z * 0.55, pc.world.z * 0.98, length(Pv.xz));
 				result = mix(result, skyGradient(normalize(vec3(Pv.x, max(Pv.y, 0.0) * 0.15, Pv.z))), fogF * 0.9);
 			}
+			if (layered) result = addLayer(result, col.rgb, p);
+			if (debug == 0) result = glassReflect(result, p, layered ? length(posAt(p, dFront)) : dist);
 			imageStore(outImg, p, vec4(result, col.a));
 		}
 		""";
@@ -1315,22 +1626,21 @@ public final class RtShadows implements AutoCloseable {
 			s /= max(ws, 1e-4);
 			if (pc.uw.x > 0.5) {
 				// under-water shafts, blurred like the ones in the air
-				vec2 ndcU = (vec2(p) + 0.5) / vec2(pc.info.xy) * 2.0 - 1.0;
-				vec4 wU = pc.invViewProj * vec4(ndcU, 0.5, 1.0);
-				vec3 VU = normalize(wU.xyz / wU.w);
+				vec3 VU = normalize(posAt(p, 1e-5) - posAt(p, 1.0));
 				float phaseU = 0.35 + 1.8 * pow(max(dot(VU, pc.light.xyz), 0.0), 4.0);
 				return sunColor() * vec3(0.6, 0.95, 0.9) * s.z * phaseU * 0.13 * pc.params.x;
 			}
 			if (pc.quality.y <= 0.0 || pc.extra2.x < 0.5 || pc.light.y < 0.0 || pc.params.x < 0.01 || pc.uw.x > 0.5 || pc.params.z != 0.0) return vec3(0.0);
 			float acc = max(s.x - s.y, 0.0) + 0.12 * s.x;
-			vec2 ndc = (vec2(p) + 0.5) / vec2(pc.info.xy) * 2.0 - 1.0;
-			vec4 w4 = pc.invViewProj * vec4(ndc, 0.5, 1.0);
-			vec3 V = normalize(w4.xyz / w4.w);
+			// from two points: with view bobbing a single point near the eye gave a direction that swayed with every step
+			vec3 V = normalize(posAt(p, 1e-5) - posAt(p, 1.0));
 			// Henyey-Greenstein-like forward peak + a little isotropic scattering
 			float VdL = dot(V, pc.light.xyz);
 			float g = 0.7;
 			float hg = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * VdL, 1.5) / 12.566;
-			float phase = min(hg, 0.45) + 0.003; // capped: the sun disc itself is the sky's and bloom's job
+			// eased towards a limit (the sun disc itself is the sky's and bloom's job); a hard min() here drew a flat
+			// disc with a visible rim around the sun
+			float phase = hg / sqrt(1.0 + hg * hg / (0.45 * 0.45)) + 0.003;
 			// low sun: longer, warmer rays; rain thickens the air
 			float density = 0.006 * mix(2.6, 1.0, smoothstep(0.04, 0.45, pc.light.y)) * (1.0 + 2.0 * pc.world.w);
 			return sunColor() * acc * phase * density * pc.params.x * RT_SUN_SHAFTS;
@@ -1369,10 +1679,17 @@ public final class RtShadows implements AutoCloseable {
 	private final VkDevice dev;
 	private final GpuAlloc alloc;
 	private final long dsLayout, dsPool, pipeLayout, sampler;
-	private long tracePipeline, resolvePipeline, bloomDownPipeline, bloomHPipeline, bloomVPipeline, compositePipeline, shaftsPipeline;
+	private long surfacePipeline, tracePipeline, resolvePipeline, bloomDownPipeline, bloomHPipeline, bloomVPipeline, compositePipeline, shaftsPipeline;
 	private int packGeneration;
 	private final GpuAlloc.Buf dummyHeights;
-	private GpuAlloc.Img out, mask, ao, bloomA, bloomB, glassImg;
+	private final EntityAccel entities;
+	private boolean tracingEntities;
+	private GpuAlloc.Img out, mask, ao, bloomA, bloomB, glassImg, surfDepth, surfColor, motionDepth;
+	/** The level's colour and depth before translucent blocks; opaqueFresh: taken this frame. */
+	private com.mojang.blaze3d.pipeline.MainTarget opaque;
+	private boolean opaqueFresh;
+	private boolean motionFresh;
+	private int noiseFrame;
 	private boolean imagesFresh;
 	// LabPBR maps (PbrMaterials): one texture array layer per block texture
 	private GpuAlloc.Img pbrN, pbrS;
@@ -1401,6 +1718,7 @@ public final class RtShadows implements AutoCloseable {
 		this.zeroTable = this.alloc.create(16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuAlloc.Kind.UPLOAD, 16);
 		MemoryUtil.memSet(this.zeroTable.mapped, 0, 16);
 		this.zeroTable.flush();
+		this.entities = new EntityAccel(this.dev, this.alloc);
 		long t0 = System.nanoTime();
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			LongBuffer lb = stack.mallocLong(1);
@@ -1410,14 +1728,18 @@ public final class RtShadows implements AutoCloseable {
 				throw new IllegalStateException("GPU allows only " + props.limits().maxPushConstantsSize() + " bytes of push constants");
 			}
 
-			VkDescriptorSetLayoutBinding.Buffer b = VkDescriptorSetLayoutBinding.calloc(14, stack);
+			VkDescriptorSetLayoutBinding.Buffer b = VkDescriptorSetLayoutBinding.calloc(24, stack);
 			int[] types = {
 				VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
 				VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
 				VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
 				VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
 				VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-				VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+				VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+				VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+				VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+				VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+				VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
 			for (int i = 0; i < types.length; i++) {
 				b.get(i).binding(i).descriptorType(types[i]).descriptorCount(1).stageFlags(VK_SHADER_STAGE_COMPUTE_BIT);
 			}
@@ -1426,10 +1748,10 @@ public final class RtShadows implements AutoCloseable {
 
 			int sets = 32;
 			VkDescriptorPoolSize.Buffer ps = VkDescriptorPoolSize.calloc(4, stack);
-			ps.get(0).type(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(sets);
-			ps.get(1).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(sets * 2);
-			ps.get(2).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(sets * 8);
-			ps.get(3).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(sets * 3);
+			ps.get(0).type(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(sets * 2);
+			ps.get(1).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(sets * 6);
+			ps.get(2).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(sets * 12);
+			ps.get(3).type(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(sets * 4);
 			check(vkCreateDescriptorPool(this.dev, VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
 				.flags(VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT).maxSets(sets).pPoolSizes(ps), null, lb), "dsPool");
 			this.dsPool = lb.get(0);
@@ -1471,7 +1793,8 @@ public final class RtShadows implements AutoCloseable {
 		String[][] passes = {
 			{"rtcraft_shadow_trace.comp", TRACE}, {"rtcraft_shadow_resolve.comp", RESOLVE},
 			{"rtcraft_bloom_down.comp", BLOOM_DOWN}, {"rtcraft_bloom_h.comp", bloomBlur(true)},
-			{"rtcraft_bloom_v.comp", bloomBlur(false)}, {"rtcraft_composite.comp", COMPOSITE}, {"rtcraft_sun_shafts.comp", SHAFTS}};
+			{"rtcraft_bloom_v.comp", bloomBlur(false)}, {"rtcraft_composite.comp", COMPOSITE}, {"rtcraft_sun_shafts.comp", SHAFTS},
+			{"rtcraft_surface.comp", SURFACE}};
 		long[] out = new long[passes.length];
 		int made = 0;
 		try {
@@ -1494,11 +1817,12 @@ public final class RtShadows implements AutoCloseable {
 		this.bloomVPipeline = p[4];
 		this.compositePipeline = p[5];
 		this.shaftsPipeline = p[6];
+		this.surfacePipeline = p[7];
 	}
 
 	private void destroyPipelines() {
 		for (long pipe : new long[] {this.tracePipeline, this.resolvePipeline, this.bloomDownPipeline, this.bloomHPipeline,
-				this.bloomVPipeline, this.compositePipeline, this.shaftsPipeline}) {
+				this.bloomVPipeline, this.compositePipeline, this.shaftsPipeline, this.surfacePipeline}) {
 			if (pipe != 0) vkDestroyPipeline(this.dev, pipe, null);
 		}
 	}
@@ -1673,6 +1997,41 @@ public final class RtShadows implements AutoCloseable {
 		return 0f;
 	}
 
+	/** Records mobs and players around the camera for this frame's rays. */
+	public void captureEntities(net.minecraft.client.renderer.entity.EntityRenderDispatcher dispatcher, CameraRenderState cam, SkyRenderState sky) {
+		this.tracingEntities = wantsOpaque(sky);
+		if (this.tracingEntities) this.entities.capture(dispatcher, cam);
+	}
+
+	/** True while mobs have ray traced shadows (so the game's round ones are not needed). */
+	public boolean tracesEntities() {
+		return this.tracingEntities;
+	}
+
+	/** Whether the RT passes will run on a level with this sky (so a copy of its opaque part is worth taking). */
+	public boolean wantsOpaque(SkyRenderState sky) {
+		return enabled && RtConfig.enabled() && sky.skybox == DimensionType.Skybox.OVERWORLD
+			&& RtContext.world() != null && RtContext.world().tlas() != 0 && !IrisCheck.shaderPackInUse();
+	}
+
+	/** Keeps the level as it is before translucent blocks are drawn. Must be called outside of a render pass. */
+	public void captureOpaque(RenderTarget main) {
+		if (main.width <= 0 || main.height <= 0) return;
+		if (this.opaque == null) this.opaque = new com.mojang.blaze3d.pipeline.MainTarget(main.width, main.height);
+		else if (this.opaque.width != main.width || this.opaque.height != main.height) this.opaque.resize(main.width, main.height);
+		if (this.opaque.width != main.width || this.opaque.height != main.height) return;
+		this.opaque.copyDepthFrom(main);
+		this.opaque.copyColorFrom(main);
+		this.opaqueFresh = true;
+	}
+
+	/** Depth for DLSS motion vectors (through clear glass: of what is behind it), or 0 if not made this frame. */
+	long takeMotionDepth(int w, int h) {
+		boolean ok = this.motionFresh && this.motionDepth != null && this.motionDepth.width == w && this.motionDepth.height == h;
+		this.motionFresh = false;
+		return ok ? this.motionDepth.view : 0L;
+	}
+
 	/** Records the shadow passes into the game's command stream. Called on the render thread after the level frame graph ran. */
 	public void render(RenderTarget main, CameraRenderState cam, SkyRenderState sky) {
 		if (!enabled || !RtConfig.enabled() || !this.haveProjection || IrisCheck.shaderPackInUse()) return;
@@ -1698,7 +2057,8 @@ public final class RtShadows implements AutoCloseable {
 		strength *= STRENGTH;
 
 		if (this.out == null || this.out.width != w || this.out.height != h) {
-			for (GpuAlloc.Img old : new GpuAlloc.Img[] {this.out, this.mask, this.ao, this.bloomA, this.bloomB, this.glassImg}) {
+			for (GpuAlloc.Img old : new GpuAlloc.Img[] {this.out, this.mask, this.ao, this.bloomA, this.bloomB, this.glassImg,
+					this.surfDepth, this.surfColor, this.motionDepth}) {
 				if (old != null) RtContext.defer(old::free);
 			}
 			int bw = (w + 3) / 4, bh = (h + 3) / 4;
@@ -1708,6 +2068,10 @@ public final class RtShadows implements AutoCloseable {
 			this.bloomA = this.alloc.createImage(bw, bh, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT);
 			this.bloomB = this.alloc.createImage(bw, bh, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT);
 			this.glassImg = this.alloc.createImage(w, h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT);
+			int both = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+			this.surfDepth = this.alloc.createImage(w, h, VK_FORMAT_R32_SFLOAT, both);
+			this.surfColor = this.alloc.createImage(w, h, VK_FORMAT_R8G8B8A8_UNORM, both);
+			this.motionDepth = this.alloc.createImage(w, h, VK_FORMAT_R32_SFLOAT, both);
 			this.imagesFresh = true;
 		}
 
@@ -1728,13 +2092,13 @@ public final class RtShadows implements AutoCloseable {
 			VkWriteDescriptorSetAccelerationStructureKHR asWrite = VkWriteDescriptorSetAccelerationStructureKHR.calloc(stack)
 				.sType$Default().pAccelerationStructures(stack.longs(world.tlas()));
 			preparePbr();
-			VkWriteDescriptorSet.Buffer wr = VkWriteDescriptorSet.calloc(14, stack);
+			VkWriteDescriptorSet.Buffer wr = VkWriteDescriptorSet.calloc(24, stack);
 			wr.get(0).sType$Default().pNext(asWrite.address()).dstSet(set).dstBinding(0)
 				.descriptorType(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(1);
 			wr.get(1).sType$Default().dstSet(set).dstBinding(1).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(1)
-				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).sampler(this.sampler).imageView(depthView.vkImageView()).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
+				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).sampler(this.sampler).imageView(this.surfDepth.view).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
 			wr.get(2).sType$Default().dstSet(set).dstBinding(2).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(1)
-				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).sampler(this.sampler).imageView(colorView.vkImageView()).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
+				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).sampler(this.sampler).imageView(this.surfColor.view).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
 			wr.get(3).sType$Default().dstSet(set).dstBinding(3).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1)
 				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).imageView(this.out.view).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
 			GpuAlloc.Buf hb = heights != null ? heights : this.dummyHeights;
@@ -1759,6 +2123,33 @@ public final class RtShadows implements AutoCloseable {
 				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).imageView(this.pbrS.view).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
 			wr.get(13).sType$Default().dstSet(set).dstBinding(13).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1)
 				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).imageView(this.glassImg.view).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
+			// without a copy from before the translucent blocks (another renderer drew them) there is nothing behind them
+			long backDepth = depthView.vkImageView(), backColor = colorView.vkImageView();
+			if (this.opaqueFresh && this.opaque.width == w && this.opaque.height == h
+				&& this.opaque.getDepthTextureView() instanceof VulkanGpuTextureView od && this.opaque.getColorTextureView() instanceof VulkanGpuTextureView oc) {
+				backDepth = od.vkImageView();
+				backColor = oc.vkImageView();
+			}
+			this.opaqueFresh = false;
+			long[] sampled = {depthView.vkImageView(), colorView.vkImageView(), backDepth, backColor};
+			for (int i = 0; i < 4; i++) {
+				wr.get(14 + i).sType$Default().dstSet(set).dstBinding(14 + i).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(1)
+					.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).sampler(this.sampler).imageView(sampled[i]).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
+			}
+			GpuAlloc.Img[] surf = {this.surfDepth, this.surfColor, this.motionDepth};
+			for (int i = 0; i < 3; i++) {
+				wr.get(18 + i).sType$Default().dstSet(set).dstBinding(18 + i).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1)
+					.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).imageView(surf[i].view).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
+			}
+			this.entities.prepare(stack, (float) (cam.pos.x - world.originX()), (float) (cam.pos.y - world.originY()), (float) (cam.pos.z - world.originZ()));
+			VkWriteDescriptorSetAccelerationStructureKHR entWrite = VkWriteDescriptorSetAccelerationStructureKHR.calloc(stack)
+				.sType$Default().pAccelerationStructures(stack.longs(this.entities.tlas()));
+			wr.get(21).sType$Default().pNext(entWrite.address()).dstSet(set).dstBinding(21)
+				.descriptorType(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).descriptorCount(1);
+			wr.get(22).sType$Default().dstSet(set).dstBinding(22).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).descriptorCount(1)
+				.pBufferInfo(VkDescriptorBufferInfo.calloc(1, stack).buffer(this.entities.quadBuffer()).offset(0).range(VK_WHOLE_SIZE));
+			wr.get(23).sType$Default().dstSet(set).dstBinding(23).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1)
+				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).imageView(this.entities.atlasView()).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
 			vkUpdateDescriptorSets(this.dev, wr, null);
 
 			VkCommandBuffer cb = enc.allocateAndBeginTransientCommandBuffer();
@@ -1767,11 +2158,18 @@ public final class RtShadows implements AutoCloseable {
 			int q0 = this.slot * 2;
 			vkCmdResetQueryPool(cb, this.queryPool, q0, 2);
 			vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, this.queryPool, q0);
+			// last frame's traces and the game's texture uploads -> this frame's entity geometry
+			globalBarrier(stack, cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+				VK_PIPELINE_STAGE_TRANSFER_BIT | org.lwjgl.vulkan.KHRAccelerationStructure.VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+				VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT
+					| VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | org.lwjgl.vulkan.KHRAccelerationStructure.VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+			this.entities.record(stack, cb);
 			// level rendering (and the tick's TLAS build) -> our reads
 			globalBarrier(stack, cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 				VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
 			if (this.imagesFresh) {
-				long[] imgs = {this.out.image, this.mask.image, this.ao.image, this.bloomA.image, this.bloomB.image, this.glassImg.image};
+				long[] imgs = {this.out.image, this.mask.image, this.ao.image, this.bloomA.image, this.bloomB.image, this.glassImg.image,
+					this.surfDepth.image, this.surfColor.image, this.motionDepth.image};
 				VkImageMemoryBarrier.Buffer ib = VkImageMemoryBarrier.calloc(imgs.length, stack);
 				for (int i = 0; i < imgs.length; i++) {
 					ib.get(i).sType$Default()
@@ -1785,6 +2183,7 @@ public final class RtShadows implements AutoCloseable {
 				this.imagesFresh = false;
 			}
 
+			this.noiseFrame = RtUpscale.dlssActive() ? this.noiseFrame + 1 & 63 : 0;
 			RtConfig.Quality q = RtConfig.quality();
 			ByteBuffer push = stack.malloc(PUSH_BYTES);
 			invViewProj.get(0, push);
@@ -1794,7 +2193,7 @@ public final class RtShadows implements AutoCloseable {
 			push.putFloat(76, RtConfig.water() ? 1f : 0f);
 			push.putFloat(80, light.x).putFloat(84, light.y).putFloat(88, light.z).putFloat(92, SOFTNESS);
 			push.putFloat(96, strength).putFloat(100, WorldAccel.radiusBlocks()).putFloat(104, debug).putFloat(108, TINT);
-			push.putInt(112, w).putInt(116, h).putInt(120, Integer.getInteger("rtcraft.shadowRays", q.shadowRays)).putInt(124, heights != null ? 1 : 0);
+			push.putInt(112, w).putInt(116, h).putInt(120, Integer.getInteger("rtcraft.shadowRays", q.shadowRays)).putInt(124, heights != null ? 1 | this.noiseFrame << 8 : 0);
 			push.putFloat(128, sky.skyColor.x()).putFloat(132, sky.skyColor.y()).putFloat(136, sky.skyColor.z());
 			push.putFloat(140, (float) ((System.nanoTime() - START) / 1e9 % 3600.0));
 			boolean grade = RtConfig.cinematic();
@@ -1818,6 +2217,10 @@ public final class RtShadows implements AutoCloseable {
 			vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipeLayout, 0, stack.longs(set), null);
 			vkCmdPushConstants(cb, this.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
 			int gx = (w + 7) / 8, gy = (h + 7) / 8;
+			vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, this.surfacePipeline);
+			vkCmdDispatch(cb, gx, gy, 1);
+			globalBarrier(stack, cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+				VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
 			vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, this.tracePipeline);
 			vkCmdDispatch(cb, gx, gy, 1);
 			globalBarrier(stack, cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -1860,6 +2263,7 @@ public final class RtShadows implements AutoCloseable {
 			this.lastH = h;
 			check(vkEndCommandBuffer(cb), "vkEndCommandBuffer");
 			enc.execute(cb);
+			this.motionFresh = true;
 		}
 		if (!this.loggedFirstFrame) {
 			this.loggedFirstFrame = true;
@@ -1906,6 +2310,9 @@ public final class RtShadows implements AutoCloseable {
 		if (this.bloomA != null) this.bloomA.free();
 		if (this.bloomB != null) this.bloomB.free();
 		if (this.glassImg != null) this.glassImg.free();
+		for (GpuAlloc.Img im : new GpuAlloc.Img[] {this.surfDepth, this.surfColor, this.motionDepth}) if (im != null) im.free();
+		if (this.opaque != null) this.opaque.destroyBuffers();
+		this.entities.close();
 		this.dummyHeights.free();
 		this.zeroTable.free();
 		if (this.pbrN != null) this.pbrN.free();

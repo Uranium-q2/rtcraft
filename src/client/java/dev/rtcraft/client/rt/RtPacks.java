@@ -15,9 +15,10 @@ import net.minecraft.server.packs.repository.PackRepository;
  * <ul>
  * <li>{@code smooth_font}: anti-aliased TrueType text (Fira Sans) instead of the square pixel font;</li>
  * <li>{@code clear_water}: a flat, more transparent water texture, so the RT water shader has no stripes to hide
- * and can remove the known tint exactly.</li>
+ * and can remove the known tint exactly;</li>
+ * <li>{@code clear_glass}: glass with a thin edge and without the pixel streaks, which read as dots on the view.</li>
  * </ul>
- * Both are on by default and can be switched in the RTCraft video settings or the Resource Packs screen.
+ * All are on by default and can be switched in the RTCraft video settings or the Resource Packs screen.
  */
 public final class RtPacks {
 	public static final String SMOOTH_FONT = "rtcraft:smooth_font";
@@ -52,6 +53,8 @@ public final class RtPacks {
 		}
 		ResourceLoader.registerBuiltinPack(Identifier.fromNamespaceAndPath("rtcraft", "clear_water"), "resourcepacks/clear_water", mod,
 			Component.translatable("pack.rtcraft.clear_water"), PackActivationType.DEFAULT_ENABLED);
+		ResourceLoader.registerBuiltinPack(Identifier.fromNamespaceAndPath("rtcraft", "clear_glass"), "resourcepacks/clear_glass", mod,
+			Component.translatable("pack.rtcraft.clear_glass"), PackActivationType.DEFAULT_ENABLED);
 		// a sample RTCraft shader pack: off by default, also a template for making your own (docs/shaderpacks.md)
 		ResourceLoader.registerBuiltinPack(Identifier.fromNamespaceAndPath("rtcraft", "shader_warm_film"), "resourcepacks/shader_warm_film", mod,
 			Component.translatable("pack.rtcraft.shader_warm_film"), PackActivationType.NORMAL);

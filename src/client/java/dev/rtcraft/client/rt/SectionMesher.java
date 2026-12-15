@@ -37,8 +37,13 @@ public final class SectionMesher {
 		{{0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}},
 	};
 
+	/** Adds the faces of blocks that are not full cubes to a section's mesh. */
+	public interface Extra {
+		void emit(FloatArrayList v, IntArrayList ix, IntArrayList fc);
+	}
+
 	/** @param solid padded occupancy, index with {@link #idx}; section voxel (x,y,z) is at (x+1,y+1,z+1). */
-	public static Mesh mesh(boolean[] solid) {
+	public static Mesh mesh(boolean[] solid, Extra extra) {
 		FloatArrayList v = new FloatArrayList();
 		IntArrayList ix = new IntArrayList();
 		IntArrayList fc = new IntArrayList();
@@ -62,6 +67,7 @@ public final class SectionMesher {
 				}
 			}
 		}
+		extra.emit(v, ix, fc);
 		return new Mesh(v.toFloatArray(), ix.toIntArray(), fc.toIntArray());
 	}
 
@@ -83,9 +89,9 @@ public final class SectionMesher {
 						// must not count as "through the glass"
 						boolean n = (g & PANE_N) != 0, e = (g & PANE_E) != 0, s = (g & PANE_S) != 0, w = (g & PANE_W) != 0;
 						final float lo = 7f / 16f, hi = 9f / 16f;
-						if (n || s) box(v, ix, fc, x, y, z, lo, 0f, n ? 0f : lo, hi, 1f, s ? 1f : hi);
-						if (e || w) box(v, ix, fc, x, y, z, w ? 0f : lo, 0f, lo, e ? 1f : hi, 1f, hi);
-						if (!n && !s && !e && !w) box(v, ix, fc, x, y, z, lo, 0f, lo, hi, 1f, hi);
+						if (n || s) box(v, ix, fc, x, y, z, lo, 0f, n ? 0f : lo, hi, 1f, s ? 1f : hi, 0);
+						if (e || w) box(v, ix, fc, x, y, z, w ? 0f : lo, 0f, lo, e ? 1f : hi, 1f, hi, 0);
+						if (!n && !s && !e && !w) box(v, ix, fc, x, y, z, lo, 0f, lo, hi, 1f, hi, 0);
 						continue;
 					}
 					for (int f = 0; f < 6; f++) {
@@ -114,8 +120,8 @@ public final class SectionMesher {
 	public static final int PANE = 1 << 25, PANE_N = 1 << 26, PANE_E = 1 << 27, PANE_S = 1 << 28, PANE_W = 1 << 29;
 
 	/** All six faces of the box (x0..x1, y0..y1, z0..z1 inside block x, y, z), every face tagged with that block. */
-	private static void box(FloatArrayList v, IntArrayList ix, IntArrayList fc, int x, int y, int z,
-			float x0, float y0, float z0, float x1, float y1, float z1) {
+	static void box(FloatArrayList v, IntArrayList ix, IntArrayList fc, int x, int y, int z,
+			float x0, float y0, float z0, float x1, float y1, float z1, int flags) {
 		for (int f = 0; f < 6; f++) {
 			int base = v.size() / 3;
 			for (int[] c : CORNERS[f]) {
@@ -125,7 +131,7 @@ public final class SectionMesher {
 			}
 			ix.add(base); ix.add(base + 1); ix.add(base + 2);
 			ix.add(base); ix.add(base + 2); ix.add(base + 3);
-			fc.add(x | y << 4 | z << 8 | f << 12);
+			fc.add(x | y << 4 | z << 8 | f << 12 | flags);
 		}
 	}
 

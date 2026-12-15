@@ -3,6 +3,11 @@ plugins {
 	id 'maven-publish'
 }
 
+sourceSets {
+	// blocks "from another mod" for the capture run (not part of the released jar)
+	testmod
+}
+
 repositories {
 	// Add repositories to retrieve artifacts from in here.
 	// You should only use this when depending on other mods because
@@ -19,6 +24,9 @@ loom {
 			sourceSet sourceSets.main
 			sourceSet sourceSets.client
 		}
+		"rtcraft_testmod" {
+			sourceSet sourceSets.testmod
+		}
 	}
 
 	runs {
@@ -34,8 +42,14 @@ loom {
 			configName = "RT capture"
 			programArgs "--quickPlaySingleplayer", "rt-test"
 			vmArgs "-Drtcraft.devCapture=true"
+			source sourceSets.testmod
 		}
 	}
+}
+
+sourceSets.testmod {
+	compileClasspath += sourceSets.main.compileClasspath + sourceSets.client.compileClasspath
+	runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.client.runtimeClasspath
 }
 
 dependencies {
@@ -94,6 +108,7 @@ jar {
 	from(project.files("COPYING", "COPYING.LESSER")) {
 		rename { "${it}_$projectName"}
 	}
+	from("NOTICE.md") // where the bundled DLLs come from and their licences
 }
 
 // configure the maven publication

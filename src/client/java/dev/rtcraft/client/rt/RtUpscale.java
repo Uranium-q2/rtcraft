@@ -158,6 +158,11 @@ public final class RtUpscale implements AutoCloseable {
 		return true;
 	}
 
+	/** Whether this frame goes through DLSS. */
+	public static boolean dlssActive() {
+		return dlssFrame;
+	}
+
 	public static int dlssWidth() {
 		return dlssW;
 	}
@@ -393,6 +398,8 @@ public final class RtUpscale implements AutoCloseable {
 		float frameMs = this.lastNanos == 0 ? 16.6f : Math.min(250f, (now - this.lastNanos) / 1e6f);
 		this.lastNanos = now;
 
+		RtShadows rt = RtContext.shadows();
+		long motionDepth = rt == null ? 0L : rt.takeMotionDepth(rw, rh);
 		VulkanCommandEncoder enc = this.vd.createCommandEncoder();
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			LongBuffer lb = stack.mallocLong(1);
@@ -404,7 +411,7 @@ public final class RtUpscale implements AutoCloseable {
 			RtContext.defer(() -> vkFreeDescriptorSets(d, pool, set));
 			VkWriteDescriptorSet.Buffer wr = VkWriteDescriptorSet.calloc(2, stack);
 			wr.get(0).sType$Default().dstSet(set).dstBinding(0).descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(1)
-				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).sampler(this.pointSampler).imageView(depthView.vkImageView()).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
+				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).sampler(this.pointSampler).imageView(motionDepth != 0L ? motionDepth : depthView.vkImageView()).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
 			wr.get(1).sType$Default().dstSet(set).dstBinding(1).descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1)
 				.pImageInfo(VkDescriptorImageInfo.calloc(1, stack).imageView(this.mv.view).imageLayout(VK_IMAGE_LAYOUT_GENERAL));
 			vkUpdateDescriptorSets(this.dev, wr, null);

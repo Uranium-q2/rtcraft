@@ -32,6 +32,7 @@
 	"pack.rtcraft.smooth_font": "RTCraft: Smooth Text (Fira Sans)",
 	"pack.rtcraft.shader_warm_film": "RTCraft Shader: Warm Film",
 	"pack.rtcraft.clear_water": "RTCraft: Clear Water",
+	"pack.rtcraft.clear_glass": "RTCraft: Clear Glass",
 	"options.rtcraft.smoothFont.tooltip": "Smooth, anti-aliased fonts instead of the square pixel font. Fira Sans is clean and sharp, Varela Round is soft and rounded, Lato is bold and wide. Off keeps the classic pixel font.",
 	"options.rtcraft.font.off": "Pixel (Off)",
 	"options.rtcraft.font.fira": "Fira Sans",

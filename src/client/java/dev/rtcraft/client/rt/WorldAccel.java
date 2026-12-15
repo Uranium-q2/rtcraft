@@ -55,10 +55,15 @@ public final class WorldAccel implements AutoCloseable {
 	private final RtProbe probe;
 
 	private final Long2ObjectOpenHashMap<SectionAS> sections = new Long2ObjectOpenHashMap<>();
-	/** Stained and tinted glass, one non-opaque BLAS per section (TLAS mask 0x02); mats hold the glass colours. */
+	/** Glass (clear, stained, tinted), one non-opaque BLAS per section (TLAS mask 0x02); mats hold the glass colours. */
 	private final Long2ObjectOpenHashMap<SectionAS> glassSections = new Long2ObjectOpenHashMap<>();
+	/** Marks ice in the glass words of a snapshot (above SectionMesher's pane bits). */
+	private static final int ICE = 1 << 30;
 	private final int[] snapGlass = new int[4096];
 	private boolean snapHasGlass;
+	/** Voxels (x | y << 4 | z << 8) of blocks that are neither full cubes nor empty: slabs, stairs, modded furniture... */
+	private final it.unimi.dsi.fastutil.ints.IntArrayList snapParts = new it.unimi.dsi.fastutil.ints.IntArrayList();
+	private static final BlockGeometry GEOMETRY = new BlockGeometry();
 	private GpuAlloc.Buf matTable;
 	private int pbrGeneration = PbrMaterials.generation();
 	private final BlockState[] snapStates = new BlockState[4096];
@@ -192,6 +197,14 @@ public final class WorldAccel implements AutoCloseable {
 			this.dirty.addAll(this.sections.keySet());
 		}
 
+		if (GEOMETRY.refresh()) {
+			// block models or textures changed: shapes, holes and colours may all differ
+			this.glassCache.clear();
+			COLOUR_CACHE.clear();
+			this.columnTops.clear();
+			this.needsScan = true;
+		}
+
 		Vec3 eye = mc.player.getEyePosition();
 		int psx = Mth.floorDiv(eye.x), psy = Mth.floorDiv(eye.y), psz = Mth.floorDiv(eye.z);
 
@@ -249,7 +262,7 @@ public final class WorldAccel implements AutoCloseable {
 				"RT world: {} sections, {} triangles, {} MB GPU, {} dirty, {} water columns, {} lights | probe down: GPU t={} CPU t={} -> {}",
 				this.sections.size(), this.totalTriangles, this.alloc.liveBytes() / (1024 * 1024), this.dirty.size(), this.waterColumns, this.lightTotal,
 				String.format("%.3f", gpu), String.format("%.3f", this.probeExpected),
-				(this.probeExpected < 0 && gpu < 0) || Math.abs(gpu - this.probeExpected) < 0.01 ? "MATCH" : "MISMATCH");
+				Double.isNaN(this.probeExpected) ? "SKIPPED (block model below)" : (this.probeExpected < 0 && gpu < 0) || Math.abs(gpu - this.probeExpected) < 0.01 ? "MATCH" : "MISMATCH");
 		}
 	}
 
@@ -276,7 +289,7 @@ public final class WorldAccel implements AutoCloseable {
 			invalidateColumn(key);
 			boolean[] occ = snapshot(key);
 			if (occ == null) removeLights(key);
-			SectionMesher.Mesh mesh = occ == null ? null : SectionMesher.mesh(occ);
+			SectionMesher.Mesh mesh = occ == null ? null : SectionMesher.mesh(occ, (v, ix, fc) -> emitParts(key, occ, v, ix, fc));
 			SectionMesher.Mesh glass = occ == null || !this.snapHasGlass ? null : SectionMesher.meshGlass(this.snapGlass, occ);
 			if (glass == null || glass.triangleCount() == 0) {
 				destroySection(this.glassSections.remove(key));
@@ -284,7 +297,9 @@ public final class WorldAccel implements AutoCloseable {
 				int[] colours = new int[glass.faces().length];
 				for (int f = 0; f < colours.length; f++) {
 					int fp = glass.faces()[f]; // x | y << 4 | z << 8
-					colours[f] = this.snapGlass[((fp >> 4 & 15) * 16 + (fp >> 8 & 15)) * 16 + (fp & 15)];
+					// colour and, for the reflections, the face direction + 1 in bits 25..27
+					int word = this.snapGlass[((fp >> 4 & 15) * 16 + (fp >> 8 & 15)) * 16 + (fp & 15)];
+					colours[f] = word & 0x1FFFFFF | ((fp >> 12 & 7) + 1) << 25 | ((word & ICE) != 0 ? 1 << 28 : 0);
 				}
 				PendingBuild gb = prepareBlas(stack, key, glass, colours, true);
 				scratchTotal += alignUp(gb.scratchSize, this.scratchAlign);
@@ -322,6 +337,17 @@ public final class WorldAccel implements AutoCloseable {
 		vkCmdPipelineBarrier(this.cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
 			VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0, barrier, null, null);
 		return true;
+	}
+
+	private void emitParts(long key, boolean[] occ, it.unimi.dsi.fastutil.floats.FloatArrayList v,
+			it.unimi.dsi.fastutil.ints.IntArrayList ix, it.unimi.dsi.fastutil.ints.IntArrayList fc) {
+		int bx = SectionPos.x(key) << 4, by = SectionPos.y(key) << 4, bz = SectionPos.z(key) << 4;
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		for (int i = 0; i < this.snapParts.size(); i++) {
+			int voxel = this.snapParts.getInt(i);
+			int x = voxel & 15, y = voxel >> 4 & 15, z = voxel >> 8 & 15;
+			GEOMETRY.emit(this.snapStates[(y * 16 + z) * 16 + x], pos.set(bx + x, by + y, bz + z), x, y, z, occ, v, ix, fc);
+		}
 	}
 
 	private PendingBuild prepareBlas(MemoryStack stack, long key, SectionMesher.Mesh mesh, int[] mats, boolean glass) {
@@ -474,11 +500,18 @@ public final class WorldAccel implements AutoCloseable {
 
 	private final java.util.IdentityHashMap<net.minecraft.world.level.block.Block, Integer> glassCache = new java.util.IdentityHashMap<>();
 
-	/** Light-filtering colour of stained / tinted glass blocks and stained panes as 0xRRGGBB | 1 << 24, or 0 for everything else. */
+	/** Light-filtering colour of glass blocks and panes (white: clear) as 0xRRGGBB | 1 << 24, or 0 for everything else. */
 	private int glassColour(BlockState bs) {
 		return this.glassCache.computeIfAbsent(bs.getBlock(), b -> {
 			String id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(b).getPath();
+			if (!net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(b).getNamespace().equals("minecraft")) {
+				int c = GEOMETRY.glassTexture(b.defaultBlockState()); // glass from other mods: the colour of its texture
+				return c < 0 ? 0 : 0x1000000 | c;
+			}
 			if (id.equals("tinted_glass")) return 0x1000000 | 0x2A2630;
+			// ice shines like water; only faintly blue
+			if (id.equals("ice") || id.equals("frosted_ice") || id.equals("packed_ice") || id.equals("blue_ice")) return 0x1000000 | 0xE6F2F6 | ICE;
+			if (id.equals("glass") || id.equals("glass_pane")) return 0x1FFFFFF; // filters nothing, but reflects
 			// panes filter the light like the block they sit in (the window is thin, the colour is the same)
 			if (!id.endsWith("stained_glass") && !id.endsWith("stained_glass_pane")) return 0;
 			// panes have no map colour of their own: take the one of the matching glass block
@@ -490,22 +523,23 @@ public final class WorldAccel implements AutoCloseable {
 		});
 	}
 
-	/** Blocks that go into the RT geometry: full opaque blocks plus leaves (so trees cast shadows). */
+	/** Blocks that go into the RT geometry as full cubes: opaque ones plus leaves (so trees cast shadows). */
 	private static boolean occludes(BlockState state) {
-		return !state.isAir() && (state.canOcclude() || state.getBlock() instanceof LeavesBlock);
+		return GEOMETRY.kind(state) == BlockGeometry.CUBE;
 	}
 
 	/** Blocks that count as "roof" for the sky-exposure heightmap: leaves are ignored, so tree shade stays. */
 	private static boolean roof(BlockState state) {
-		return !state.isAir() && state.canOcclude();
+		return GEOMETRY.roof(state);
 	}
 
 	// ------------------------------------------------------------------ sky heightmap
 
 	/**
-	 * Per chunk column, 512 entries (z*16+x): [0, 256) world Y of the first air block above the highest roof block,
+	 * Per chunk column, 768 entries (z*16+x): [0, 256) world Y of the first air block above the highest roof block,
 	 * [256, 512) world Y of the top water block when the column ends in water, or of the first water below a block
-	 * over it (pier, overhang, leaves; up to 24 blocks down), else NO_WATER.
+	 * over it (pier, overhang, leaves, a bridge or house high above; see columnTops), else NO_WATER;
+	 * [512, 768) the next water surface below that body of water (the sea under a raised pool), else NO_WATER.
 	 */
 	private static final int NO_WATER = Integer.MIN_VALUE / 2;
 	private final Long2ObjectOpenHashMap<int[]> columnTops = new Long2ObjectOpenHashMap<>();
@@ -519,7 +553,7 @@ public final class WorldAccel implements AutoCloseable {
 		if (tops != null) return tops;
 		LevelChunk chunk = getChunk(cx, cz);
 		if (chunk == null) return null;
-		tops = new int[512];
+		tops = new int[768];
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		int minY = this.level.getMinY();
 		for (int z = 0; z < 16; z++) {
@@ -532,14 +566,16 @@ public final class WorldAccel implements AutoCloseable {
 				else {
 					// water under a pier, an overhang or tree leaves: the column does not end in water, but the water
 					// surface below still needs its waves and reflections
-					for (int yy = y - 2; yy >= Math.max(minY, y - 24); yy--) {
-						if (chunk.getBlockState(pos.set(x, yy, z)).getFluidState().is(FluidTags.WATER)) {
-							surface = yy;
-							break;
-						}
-					}
+					surface = waterBelow(chunk, pos, x, y - 2, z, minY);
 				}
 				tops[256 + z * 16 + x] = surface;
+				int lower = NO_WATER;
+				if (surface != NO_WATER) {
+					int yy = surface - 1;
+					while (yy >= minY && chunk.getBlockState(pos.set(x, yy, z)).getFluidState().is(FluidTags.WATER)) yy--;
+					lower = waterBelow(chunk, pos, x, yy, z, minY);
+				}
+				tops[512 + z * 16 + x] = lower;
 				while (y >= minY && !roof(chunk.getBlockState(pos.set(x, y, z)))) y--;
 				tops[z * 16 + x] = y + 1;
 			}
@@ -548,11 +584,25 @@ public final class WorldAccel implements AutoCloseable {
 		return tops;
 	}
 
+	/**
+	 * World Y of the first water at or below {@code from}, or NO_WATER. Further down than 24 blocks only through thin
+	 * things (a bridge, a floating house), not through a hill with a wet cave inside.
+	 */
+	private static int waterBelow(LevelChunk chunk, BlockPos.MutableBlockPos pos, int x, int from, int z, int minY) {
+		int solid = 0;
+		for (int y = from; y >= minY && (y > from - 23 || solid <= 8); y--) {
+			BlockState s = chunk.getBlockState(pos.set(x, y, z));
+			if (s.getFluidState().is(FluidTags.WATER)) return y;
+			if (roof(s)) solid++;
+		}
+		return NO_WATER;
+	}
+
 	/** Rebuilds the heightmap buffer around the current TLAS origin (relative Y). Old buffers are freed after in-flight frames. */
 	private void updateHeights() {
 		int n = (2 * RADIUS_CHUNKS + 1) * 16;
 		long plane = (long) n * n * 4;
-		GpuAlloc.Buf buf = this.alloc.create(plane * 2, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuAlloc.Kind.UPLOAD, 16);
+		GpuAlloc.Buf buf = this.alloc.create(plane * 3 + 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, GpuAlloc.Kind.UPLOAD, 16);
 		int psx = this.originX >> 4, psz = this.originZ >> 4;
 		int open = Integer.MIN_VALUE / 2; // unknown column: treat as open sky
 		int wc = 0;
@@ -567,10 +617,13 @@ public final class WorldAccel implements AutoCloseable {
 						int water = tops == null ? NO_WATER : tops[256 + z * 16 + x];
 						if (water != NO_WATER) wc++;
 						MemoryUtil.memPutInt(row + plane + x * 4L, water == NO_WATER ? NO_WATER : water - this.originY);
+						int lower = tops == null ? NO_WATER : tops[512 + z * 16 + x];
+						MemoryUtil.memPutInt(row + plane * 2 + x * 4L, lower == NO_WATER ? NO_WATER : lower - this.originY);
 					}
 				}
 			}
 		}
+		MemoryUtil.memPutInt(buf.mapped + plane * 3, this.level.getSeaLevel() - 1 - this.originY); // for the sea past the area
 		buf.flush();
 		GpuAlloc.Buf old = this.heights;
 		if (old != null) RtContext.defer(old::free);
@@ -618,7 +671,26 @@ public final class WorldAccel implements AutoCloseable {
 
 	/** RGB of the light a block gives off (warm torch light when nothing more specific fits). */
 	public static float[] lightColourOf(net.minecraft.world.level.block.Block b) {
-		return LIGHT_COLOURS[colourIndex(b)];
+		return PALETTE.get(lightColour(b));
+	}
+
+	/** {@link #LIGHT_COLOURS} plus the colours found in the textures of light sources from other mods. */
+	private static final List<float[]> PALETTE = new ArrayList<>(List.of(LIGHT_COLOURS));
+	private static final java.util.IdentityHashMap<net.minecraft.world.level.block.Block, Integer> COLOUR_CACHE = new java.util.IdentityHashMap<>();
+
+	private static int lightColour(net.minecraft.world.level.block.Block block) {
+		return COLOUR_CACHE.computeIfAbsent(block, b -> {
+			if (net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(b).getNamespace().equals("minecraft")) return colourIndex(b);
+			// the name of a modded lamp says little, its texture shows the colour
+			BlockState lit = b.defaultBlockState();
+			for (BlockState st : b.getStateDefinition().getPossibleStates()) {
+				if (st.getLightEmission() > lit.getLightEmission()) lit = st;
+			}
+			float[] c = GEOMETRY.lightTexture(lit);
+			if (c == null || PALETTE.size() > 0xFFFF) return colourIndex(b);
+			PALETTE.add(c);
+			return PALETTE.size() - 1;
+		});
 	}
 
 	private static int colourIndex(net.minecraft.world.level.block.Block b) {
@@ -637,15 +709,10 @@ public final class WorldAccel implements AutoCloseable {
 		return id.contains("glowstone") || id.contains("shroomlight") || id.contains("froglight") || id.contains("lamp") ? 5 : 0;
 	}
 	private final Long2ObjectOpenHashMap<int[]> sectionLights = new Long2ObjectOpenHashMap<>();
-	private final java.util.IdentityHashMap<net.minecraft.world.level.block.Block, Integer> colourCache = new java.util.IdentityHashMap<>();
 	private boolean lightsDirty = true;
 	private GpuAlloc.Buf lightsBuf;
 	private int lightsOriginY = Integer.MIN_VALUE;
 	private int lightTotal;
-
-	private int lightColour(BlockState bs) {
-		return this.colourCache.computeIfAbsent(bs.getBlock(), WorldAccel::colourIndex);
-	}
 
 	private void setLights(long key, int[] lights) {
 		int[] old = lights == null ? this.sectionLights.remove(key) : this.sectionLights.put(key, lights);
@@ -676,7 +743,7 @@ public final class WorldAccel implements AutoCloseable {
 				if (count >= MAX_LIGHTS) break;
 				int lx = bx + (packed & 15), ly = by + (packed >> 4 & 15), lz = bz + (packed >> 8 & 15);
 				int emission = packed >> 12 & 15;
-				float[] c = LIGHT_COLOURS[packed >> 16 & 15];
+				float[] c = PALETTE.get(packed >>> 16);
 				float cx = lx + 0.5f, cy = ly + 0.5f, cz = lz + 0.5f;
 				int gx0 = Math.floorDiv((int) Math.floor(cx - emission) + r, LIGHT_CELL), gx1 = Math.floorDiv((int) Math.floor(cx + emission) + r, LIGHT_CELL);
 				int gz0 = Math.floorDiv((int) Math.floor(cz - emission) + r, LIGHT_CELL), gz1 = Math.floorDiv((int) Math.floor(cz + emission) + r, LIGHT_CELL);
@@ -787,6 +854,7 @@ public final class WorldAccel implements AutoCloseable {
 		int lightCount = 0;
 		boolean[] occ = new boolean[SectionMesher.P * SectionMesher.P * SectionMesher.P];
 		boolean hasGlass = false;
+		this.snapParts.clear();
 		for (int y = 0; y < 16; y++)
 			for (int z = 0; z < 16; z++)
 				for (int x = 0; x < 16; x++) {
@@ -802,10 +870,12 @@ public final class WorldAccel implements AutoCloseable {
 					}
 					this.snapGlass[(y * 16 + z) * 16 + x] = gc;
 					hasGlass |= gc != 0;
-					occ[SectionMesher.idx(x + 1, y + 1, z + 1)] = occludes(bs);
+					int kind = GEOMETRY.kind(bs);
+					occ[SectionMesher.idx(x + 1, y + 1, z + 1)] = kind == BlockGeometry.CUBE;
+					if (kind == BlockGeometry.PART) this.snapParts.add(x | y << 4 | z << 8);
 					int e = bs.getLightEmission();
 					if (e >= 7 && lightCount < MAX_LIGHTS_PER_SECTION) {
-						lights[lightCount++] = x | y << 4 | z << 8 | e << 12 | lightColour(bs) << 16;
+						lights[lightCount++] = x | y << 4 | z << 8 | e << 12 | lightColour(bs.getBlock()) << 16;
 					}
 				}
 		setLights(key, lightCount == 0 ? null : java.util.Arrays.copyOf(lights, lightCount));
@@ -842,16 +912,15 @@ public final class WorldAccel implements AutoCloseable {
 	private final List<net.minecraft.client.renderer.block.dispatch.BlockStateModelPart> modelParts = new ArrayList<>();
 
 	/**
-	 * One word per mesh face: bit 31 set when the face has LabPBR maps, bits 0..11 the texture array layer, bits 12..14
+	 * One word per mesh face: bits 16..18 its direction + 1 (0: slanted), for the normal at a ray's hit point; bit 31 set when the face has LabPBR maps, bits 0..11 the texture array layer, bits 12..14
 	 * how the face's (s, t) maps to the texture's (u, v): bit 12 swaps s and t, bit 13 flips u, bit 14 flips v.
 	 * (s, t) are the in-block coordinates along the face plane: X faces (z, y), Y faces (x, z), Z faces (x, y).
 	 * The model is looked up with the same random seed as the chunk renderer, so random rotations match.
 	 */
 	private int[] faceMaterials(long key, SectionMesher.Mesh mesh) {
-		if (PbrMaterials.current().count() == 0) return null;
+		boolean pbr = PbrMaterials.current().count() > 0;
 		var models = Minecraft.getInstance().getModelManager().getBlockStateModelSet();
 		int[] out = new int[mesh.faces().length];
-		boolean any = false;
 		int bx = SectionPos.x(key) << 4, by = SectionPos.y(key) << 4, bz = SectionPos.z(key) << 4;
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		int lastVoxel = -1;
@@ -859,6 +928,11 @@ public final class WorldAccel implements AutoCloseable {
 			int packed = mesh.faces()[i];
 			int voxel = packed & 0xFFF;
 			int f = packed >> 12 & 7;
+			int dir = (f + 1 & 7) << 16;
+			if (!pbr || (packed & BlockGeometry.PART_FACE) != 0) {
+				out[i] = dir;
+				continue;
+			}
 			int x = voxel & 15, y = voxel >> 4 & 15, z = voxel >> 8 & 15;
 			BlockState bs = this.snapStates[(y * 16 + z) * 16 + x];
 			if (voxel != lastVoxel) {
@@ -880,10 +954,9 @@ public final class WorldAccel implements AutoCloseable {
 				}
 				if (m != 0) break;
 			}
-			out[i] = m;
-			any |= m != 0;
+			out[i] = m | dir;
 		}
-		return any ? out : null;
+		return out;
 	}
 
 	private static int quadMaterial(net.minecraft.client.resources.model.geometry.BakedQuad quad, int f) {
@@ -926,7 +999,9 @@ public final class WorldAccel implements AutoCloseable {
 		int startY = (int) Math.floor(eye.y);
 		for (int y = startY; y >= this.level.getMinY(); y--) {
 			pos.set(x, y, z);
-			if (occludes(this.level.getBlockState(pos))) {
+			int kind = GEOMETRY.kind(this.level.getBlockState(pos));
+			if (kind == BlockGeometry.PART) return Double.NaN; // its exact height is the model's business
+			if (kind == BlockGeometry.CUBE) {
 				double t = eye.y - (y + 1);
 				return t <= 400 ? Math.max(0, t) : -1;
 			}

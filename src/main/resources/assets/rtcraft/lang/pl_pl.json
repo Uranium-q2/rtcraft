@@ -32,6 +32,7 @@
 	"pack.rtcraft.smooth_font": "RTCraft: Gładki tekst (Fira Sans)",
 	"pack.rtcraft.shader_warm_film": "Shader RTCraft: Ciepły film",
 	"pack.rtcraft.clear_water": "RTCraft: Czysta woda",
+	"pack.rtcraft.clear_glass": "RTCraft: Czyste szkło",
 	"options.rtcraft.smoothFont.tooltip": "Gładkie, wygładzane czcionki zamiast kwadratowej pikselowej. Fira Sans jest czysta i ostra, Varela Round miękka i zaokrąglona, Lato pogrubiona i szeroka. Wyłączone = klasyczna pikselowa.",
 	"options.rtcraft.font.off": "Pikselowa (wył.)",
 	"options.rtcraft.font.fira": "Fira Sans",
