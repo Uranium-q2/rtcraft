@@ -193,6 +193,18 @@ W logu szukaj linii `RTCraft`: wyniku testu na starcie i okresowych statystyk `R
 [Workflow budujący](.github/workflows/build.yml) kompiluje mostek, sprawdza SHA-256 pliku NVIDII, buduje oba mody i
 udostępnia jary razem z sumami kontrolnymi. Licencje wszystkich dołączonych części są w [NOTICE.md](NOTICE.md).
 
+Możesz to sprawdzić samodzielnie. Jar z release to plik zbudowany ze źródeł przez GitHub Actions, bez żadnych zmian:
+
+| RTCraft 0.2.0 | |
+|---|---|
+| Pobieranie | [release v0.2.0-mobs-reflections-sunlight](https://github.com/Uranium-q2/rtcraft/releases/tag/v0.2.0-mobs-reflections-sunlight) |
+| Źródła | [kod z tego tagu](https://github.com/Uranium-q2/rtcraft/tree/v0.2.0-mobs-reflections-sunlight) |
+| Build | [przebieg GitHub Actions](https://github.com/Uranium-q2/rtcraft/actions/runs/49597687602) |
+| SHA-256 pliku `rtcraft-0.2.0.jar` | `2ff6a13c47de0da0b4218f7a8af6dd8c8f5725177b23706410d534295b8340e8` |
+| SHA-256 pliku `nvngx_dlss.dll` | `d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e` |
+
+Sumę kontrolną pobranego pliku pokaże w Windowsie polecenie `Get-FileHash rtcraft-0.2.0.jar` w PowerShellu.
+
 ## Shader packi
 
 Wygląd RTCraft jest wbudowany, ale można go zmieniać **shader packami RTCraft**: zwykłymi paczkami zasobów z folderem

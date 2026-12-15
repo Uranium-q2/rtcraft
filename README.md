@@ -191,6 +191,18 @@ probe result.
 [The build workflow](.github/workflows/build.yml) compiles the bridge, checks the SHA-256 of NVIDIA's file, builds both
 mods and publishes the jars with their checksums. Licences of everything bundled are in [NOTICE.md](NOTICE.md).
 
+You can check this yourself. The released jar is the file GitHub Actions built from the source, unchanged:
+
+| RTCraft 0.2.0 | |
+|---|---|
+| Download | [release v0.2.0-mobs-reflections-sunlight](https://github.com/Uranium-q2/rtcraft/releases/tag/v0.2.0-mobs-reflections-sunlight) |
+| Source | [the code at that tag](https://github.com/Uranium-q2/rtcraft/tree/v0.2.0-mobs-reflections-sunlight) |
+| Build | [GitHub Actions run](https://github.com/Uranium-q2/rtcraft/actions/runs/49597687602) |
+| SHA-256 of `rtcraft-0.2.0.jar` | `2ff6a13c47de0da0b4218f7a8af6dd8c8f5725177b23706410d534295b8340e8` |
+| SHA-256 of `nvngx_dlss.dll` | `d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e` |
+
+To get the checksum of a downloaded file on Windows, run `Get-FileHash rtcraft-0.2.0.jar` in PowerShell.
+
 ## Shader packs
 
 RTCraft's look is built in, but it can be restyled with **RTCraft shader packs**: ordinary resource packs with an
